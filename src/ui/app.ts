@@ -101,10 +101,11 @@ export class App {
       this.editor.status("Rueda de color");
       this.wake();
     });
-    // Panel de diagnóstico del render (Ctrl+Alt+D). También accesible desde la
-    // consola como `window.__drawiDiag` para inspeccionar el pipeline en vivo.
+    // Panel de diagnóstico integrado (Ctrl+Alt+D / Ctrl+Alt+P). Accesible desde
+    // consola como `window.__drawiDiag` y `window.__drawiPerf`.
     this.diagnostics = new Diagnostics(this.editor);
     (window as unknown as { __drawiDiag: Diagnostics }).__drawiDiag = this.diagnostics;
+    (window as unknown as { __drawiPerf: Diagnostics }).__drawiPerf = this.diagnostics;
     // También el editor crudo, para volcar el estado del campo desde consola.
     (window as unknown as { __drawiEditor: Editor }).__drawiEditor = this.editor;
     // Puertos de alto nivel compartidos por el menú radial y el paletón: ambos
@@ -122,6 +123,10 @@ export class App {
       saveAs: () => void this.saveFileAs(),
       exportPng: () => void exportImage(this.editor).then((m) => this.editor.status(m)),
       exportSvg: () => this.editor.status(exportVector(this.editor)),
+      diagnostics: () => {
+        this.diagnostics.toggle();
+        this.wake();
+      },
     };
     this.hotbox = new RadialMenu(this.editor, hooks, this.panels);
 
@@ -214,11 +219,12 @@ export class App {
         void this.openFile();
         return;
       }
-      // Ctrl+Alt+D: panel de diagnóstico del render. Antes del filtro de INPUT
-      // para poder alternarlo desde cualquier sitio.
-      if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === "d" || e.key === "D")) {
+      // Ctrl+Alt+D / Ctrl+Alt+P: panel de diagnóstico de trazo y pipeline.
+      // Antes del filtro de INPUT para poder alternarlo desde cualquier sitio.
+      if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === "d" || e.key === "D" || e.key === "p" || e.key === "P")) {
         e.preventDefault();
-        this.diagnostics.toggle();
+        if (e.key === "p" || e.key === "P") this.diagnostics.openPerf();
+        else this.diagnostics.toggle();
         return;
       }
       const target = e.target as HTMLElement | null;

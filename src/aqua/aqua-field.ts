@@ -16,6 +16,7 @@
  *  - DYE  (pigmento/humedad): alta resolucion, es lo que se ve.
  */
 
+import { WebGL2GpuTimer } from "../app/stroke-diagnostics";
 import {
   ADVECT_INK_FS,
   ADVECT_VEL_FS,
@@ -139,6 +140,9 @@ export class AquaField {
 
   /** Modo capa: alfa por cobertura para componer sobre la tinta (true en drawi). */
   asLayer = false;
+  private gpuTimer: WebGL2GpuTimer;
+  /** Gancho opcional de telemetría GPU no bloqueante (solo activo en diagnóstico). */
+  onGpuSample?: (ms: number, source: string) => void;
 
   constructor(canvas?: HTMLCanvasElement) {
     this.canvas = canvas ?? document.createElement("canvas");
@@ -154,6 +158,7 @@ export class AquaField {
     });
     if (!gl) throw new Error("[aqua] WebGL2 no disponible");
     this.gl = gl;
+    this.gpuTimer = new WebGL2GpuTimer(gl);
     gl.getExtension("EXT_color_buffer_float");
     gl.disable(gl.BLEND);
 
@@ -396,6 +401,7 @@ export class AquaField {
    */
   dispose(): void {
     const gl = this.gl;
+    this.gpuTimer.dispose();
     for (const d of [this.velocity, this.pressure, this.ink, this.fixed, this.wet]) {
       for (const f of [d.read, d.write]) {
         gl.deleteFramebuffer(f.fbo);
@@ -740,7 +746,11 @@ export class AquaField {
     gl.uniform1f(this.pDisplay.uniforms.uGrain, 0.55);
     gl.uniform1f(this.pDisplay.uniforms.uWhiteTint, this.params.color * 0.35);
     gl.uniform1f(this.pDisplay.uniforms.uAsLayer, this.asLayer ? 1 : 0);
+    const cb = this.onGpuSample;
+    if (cb) this.gpuTimer.poll((ms) => cb(ms, "WebGL 2 · Acuarela (EXT_disjoint_timer_query_webgl2)"));
+    const started = cb ? this.gpuTimer.begin() : false;
     this.blit(null);
+    if (started) this.gpuTimer.end();
   }
 }
 

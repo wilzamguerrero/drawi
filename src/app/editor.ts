@@ -20,6 +20,14 @@ import { SceneDocument } from "../scene/document";
 import type { LayerColor, SceneLayer } from "../scene/layer";
 import type { HistoryStatus } from "./history";
 import type { DiagSnapshot } from "./diagnostics";
+import {
+  StrokeDiagnostics,
+  buildSyntheticStroke,
+  type AbSettingsSnapshot,
+  type RecordedStroke,
+  type StrokeDiagSummary,
+  type StrokeEngineContext,
+} from "./stroke-diagnostics";
 import { History } from "./history";
 import { DEFAULT_BRUSH, type BrushSettings } from "../stroke/types";
 import { symmetryTransforms, SYMMETRY_LABELS, type SymmetryState } from "../symmetry/symmetry";
@@ -41,6 +49,7 @@ export type SelectOp = "move" | "scale" | "rotate" | "pivot";
 export type SelectPivotMode = "center" | "custom";
 import { Selection } from "./selection";
 import { SymmetryTool } from "../tools/symmetry-tool";
+import type { BrushTool } from "../tools/brush-tool";
 import { AquaField } from "../aqua/aqua-field";
 import { DEFAULT_AQUA_PARAMS, type AquaParams } from "../aqua/aqua-field";
 import { bakeAqua } from "../aqua/aqua-bake";
@@ -199,6 +208,7 @@ export class Editor {
   readonly doc = new SceneDocument();
   readonly camera = new Camera();
   readonly history: History;
+  readonly strokeDiag = new StrokeDiagnostics();
   readonly rng = new Rng(globalRng.int(0, 1 << 30));
 
   brush: BrushSettings = { ...DEFAULT_BRUSH };
@@ -859,6 +869,9 @@ export class Editor {
     try {
       const field = new AquaField();
       field.asLayer = true;
+      if (this.strokeDiag.enabled) {
+        field.onGpuSample = (ms, src) => this.strokeDiag.recordGpuSample(ms, src);
+      }
       // Los parámetros son del pincel, no de la capa: el motor nuevo arranca
       // con los que el usuario tiene puestos ahora mismo.
       Object.assign(field.params, this.aquaParamsValue);
@@ -2281,6 +2294,295 @@ export class Editor {
    * el panel solo lee y sondea píxeles para distinguir "no se pinta" de "se
    * pinta pero no se ve".
    */
+  private replayCancelFlag = false;
+  private lastReplayCommitted = false;
+
+  /**
+   * Activa o desactiva la instrumentación de rendimiento del trazo.
+   * Cuando está desactivada, no hay callbacks de historial ni queries GPU.
+   */
+  setStrokeDiagEnabled(on: boolean): void {
+    this.strokeDiag.setEnabled(on);
+    if (on) {
+      this.history.onMeasure = (label, ms) => this.strokeDiag.recordBgTask("history", label, ms);
+      this.fieldRenderer.onGpuSample = (ms, src) => this.strokeDiag.recordGpuSample(ms, src);
+      for (const field of this.aquaFields.values()) {
+        field.onGpuSample = (ms, src) => this.strokeDiag.recordGpuSample(ms, src);
+      }
+      if (!this.strokeDiag.originalSettings) {
+        this.captureAbOriginals();
+      }
+      this.syncGpuTimerStatus();
+    } else {
+      this.history.onMeasure = undefined;
+      this.fieldRenderer.onGpuSample = undefined;
+      for (const field of this.aquaFields.values()) {
+        field.onGpuSample = undefined;
+      }
+    }
+    this.overlayLayer.invalidate();
+  }
+
+  setStrokeDiagRefDot(on: boolean): void {
+    this.strokeDiag.showRefDot = on;
+    this.overlayLayer.invalidate();
+  }
+
+  private syncGpuTimerStatus(): void {
+    if (this.aquaBrushActive) {
+      this.strokeDiag.setGpuStatus(
+        this.fieldRenderer.gpuTimerAvailable,
+        this.fieldRenderer.gpuTimerAvailable
+          ? "WebGL 2 · Acuarela (EXT_disjoint_timer_query_webgl2)"
+          : "WebGL 2 · Acuarela: EXT_disjoint_timer_query_webgl2 no disponible",
+      );
+      return;
+    }
+    if (this.brush.asMatter || this.doc.bodies.length > 0) {
+      const usingGl = this.fieldRenderer.available && !this.matter.forceCpu;
+      if (usingGl && this.fieldRenderer.gpuTimerAvailable) {
+        this.strokeDiag.setGpuStatus(true, "WebGL 2 · Materia (EXT_disjoint_timer_query_webgl2)");
+      } else if (usingGl) {
+        this.strokeDiag.setGpuStatus(false, this.fieldRenderer.gpuTimerReason);
+      } else {
+        this.strokeDiag.setGpuStatus(false, "Campo en respaldo CPU (sin GPU)");
+      }
+      return;
+    }
+    this.strokeDiag.setGpuStatus(
+      false,
+      "no disponible en tinta/ráster (motor Canvas 2D; WebGPU no presente)",
+    );
+  }
+
+  getAbSettings(): AbSettingsSnapshot {
+    const stabOn =
+      this.brush.smoothMode === "pulled-string"
+        ? this.brush.stringLength > 0.001
+        : this.brush.smoothAmount > 0.001;
+    return {
+      stabilizerEnabled: stabOn,
+      smoothMode: this.brush.smoothMode,
+      smoothAmount: this.brush.smoothAmount,
+      stringLength: this.brush.stringLength,
+      rasterSpacing: this.brush.rasterSpacing,
+      prediction: this.pointer.config.prediction,
+    };
+  }
+
+  captureAbOriginals(): AbSettingsSnapshot {
+    const snap = this.getAbSettings();
+    this.strokeDiag.originalSettings = { ...snap };
+    return snap;
+  }
+
+  applyAbSettings(patch: Partial<AbSettingsSnapshot>): void {
+    const brushPatch: Partial<BrushSettings> = {};
+    if (patch.stabilizerEnabled !== undefined) {
+      if (!patch.stabilizerEnabled) {
+        brushPatch.smoothMode = "pulled-string";
+        brushPatch.smoothAmount = 0;
+        brushPatch.stringLength = 0;
+      } else {
+        const orig = this.strokeDiag.originalSettings;
+        brushPatch.smoothMode = patch.smoothMode ?? orig?.smoothMode ?? "pulled-string";
+        brushPatch.smoothAmount =
+          patch.smoothAmount ?? (orig && orig.smoothAmount > 0.01 ? orig.smoothAmount : 0.35);
+        brushPatch.stringLength =
+          patch.stringLength ?? (orig && orig.stringLength > 0.01 ? orig.stringLength : 0.35);
+      }
+    } else {
+      if (patch.smoothMode !== undefined) brushPatch.smoothMode = patch.smoothMode;
+      if (patch.smoothAmount !== undefined) brushPatch.smoothAmount = patch.smoothAmount;
+      if (patch.stringLength !== undefined) brushPatch.stringLength = patch.stringLength;
+    }
+    if (patch.rasterSpacing !== undefined) {
+      brushPatch.rasterSpacing = clamp(patch.rasterSpacing, 0.02, 1);
+    }
+    if (Object.keys(brushPatch).length > 0) {
+      this.setBrush(brushPatch);
+    }
+    if (patch.prediction !== undefined) {
+      this.pointer.config.prediction = patch.prediction;
+    }
+  }
+
+  restoreAbOriginals(): void {
+    const orig = this.strokeDiag.originalSettings;
+    if (!orig) return;
+    this.setBrush({
+      smoothMode: orig.smoothMode,
+      smoothAmount: orig.smoothAmount,
+      stringLength: orig.stringLength,
+      rasterSpacing: orig.rasterSpacing,
+    });
+    this.pointer.config.prediction = orig.prediction;
+  }
+
+  getStrokeEngineContext(): StrokeEngineContext {
+    const hostRect = this.host.getBoundingClientRect();
+    const cssW = Math.round(hostRect.width || this.camera.width || 0);
+    const cssH = Math.round(hostRect.height || this.camera.height || 0);
+    const activeLayer = this.doc.activeLayer;
+    const visibleLayerCount = this.doc.layers.filter((l) => this.doc.layerVisible(l.id)).length;
+    const matterEngine = this.fieldRenderer.available
+      ? this.matter.forceCpu
+        ? "Canvas 2D (CPU forzado)"
+        : "WebGL 2"
+      : "Canvas 2D (respaldo CPU)";
+    const aquaEngine = this.aquaAvailable ? "WebGL 2 (fluidos)" : "no disponible (sin WebGL 2)";
+    const brushPipeline = this.rasterBrushActive
+      ? "Pincel ráster (Canvas 2D)"
+      : this.aquaBrushActive
+        ? "Acuarela (WebGL 2)"
+        : this.brush.asMatter
+          ? `Materia (${matterEngine})`
+          : "Tinta vectorial (Canvas 2D)";
+    const gpuTimerStatus = this.fieldRenderer.gpuTimerAvailable
+      ? "WebGL 2 EXT_disjoint_timer_query_webgl2 disponible"
+      : this.fieldRenderer.available
+        ? "WebGL 2 activo sin EXT_disjoint_timer_query_webgl2"
+        : "no disponible (sin contexto WebGL 2)";
+    return {
+      inkEngine: "Canvas 2D (Compositor + InkRenderer)",
+      matterEngine,
+      aquaEngine,
+      webgpuStatus: "no disponible (motor WebGPU no implementado en este proyecto)",
+      gpuTimerStatus,
+      canvasCssW: cssW,
+      canvasCssH: cssH,
+      canvasBackingW: this.inkLayer.canvas.width,
+      canvasBackingH: this.inkLayer.canvas.height,
+      dpr: this.dpr,
+      layerCount: this.doc.layers.length,
+      visibleLayerCount,
+      activeLayerKind: activeLayer ? `${activeLayer.kind} (${activeLayer.name})` : "ninguna",
+      brushPipeline,
+    };
+  }
+
+  getStrokeDiagSummary(): StrokeDiagSummary {
+    this.syncGpuTimerStatus();
+    return this.strokeDiag.summarize(this.getStrokeEngineContext(), this.getAbSettings());
+  }
+
+  cancelReplay(): void {
+    this.replayCancelFlag = true;
+  }
+
+  /**
+   * Reproduce un trazo grabado (o el sintético de referencia) sobre el mismo
+   * lienzo, mismas capas y mismo pincel, midiendo cada etapa del recorrido real.
+   */
+  async replayStroke(
+    stroke?: RecordedStroke,
+    opts?: { resetMetrics?: boolean; undoPrevious?: boolean; fast?: boolean },
+  ): Promise<StrokeDiagSummary> {
+    if (this.strokeDiag.replaying) {
+      return this.getStrokeDiagSummary();
+    }
+    const target =
+      stroke ??
+      this.strokeDiag.lastRecordedStroke ??
+      buildSyntheticStroke(this.camera.width || 800, this.camera.height || 600);
+    if (!this.strokeDiag.lastRecordedStroke) {
+      this.strokeDiag.setRecordedStroke(target);
+    }
+
+    const wasEnabled = this.strokeDiag.enabled;
+    if (!wasEnabled) this.setStrokeDiagEnabled(true);
+
+    // Asegura herramienta pincel sin alterar los ajustes del pincel activo.
+    if (this.toolId !== "brush") this.setTool("brush");
+
+    // Deshace el trazo de reproducción anterior para mantener idénticas capas/items.
+    if (opts?.undoPrevious !== false && this.lastReplayCommitted && this.history.status.canUndo) {
+      this.undo();
+      this.lastReplayCommitted = false;
+    }
+
+    if (opts?.resetMetrics !== false) {
+      this.strokeDiag.resetMetrics();
+    }
+
+    const historyBefore = this.history.status.size;
+    this.replayCancelFlag = false;
+    this.strokeDiag.replaying = true;
+
+    const batches = target.batches;
+    const fast = Boolean(opts?.fast);
+    const usePrediction = this.pointer.config.prediction;
+
+    const makeSample = (raw: Omit<InputSample, "t">, ts: number): InputSample => ({
+      ...raw,
+      t: ts,
+    });
+
+    try {
+      if (fast) {
+        for (let i = 0; i < batches.length; i++) {
+          if (this.replayCancelFlag) break;
+          const b = batches[i];
+          const now = performance.now();
+          if (b.type === "down") {
+            this.onStart(makeSample(b.samples[0], now));
+          } else if (b.type === "move") {
+            const samples = b.samples.map((s) => makeSample(s, now));
+            const predicted = usePrediction ? b.predicted.map((s) => makeSample(s, now)) : [];
+            this.onMove(samples, predicted);
+          } else if (b.type === "up") {
+            this.onEnd(makeSample(b.samples[0], now));
+          }
+          // Ejecuta un fotograma real para medir frameWait + renderCpu.
+          this.frame(performance.now());
+        }
+      } else {
+        await new Promise<void>((resolve) => {
+          const tStart = performance.now();
+          let idx = 0;
+          const step = (): void => {
+            if (this.replayCancelFlag) {
+              this.onCancel();
+              resolve();
+              return;
+            }
+            const elapsed = performance.now() - tStart;
+            let dispatched = false;
+            while (idx < batches.length && batches[idx].dt <= elapsed) {
+              const b = batches[idx++];
+              const evTs = performance.now();
+              if (b.type === "down") {
+                this.onStart(makeSample(b.samples[0], evTs));
+              } else if (b.type === "move") {
+                const samples = b.samples.map((s) => makeSample(s, evTs));
+                const predicted = usePrediction ? b.predicted.map((s) => makeSample(s, evTs)) : [];
+                this.onMove(samples, predicted);
+              } else if (b.type === "up") {
+                this.onEnd(makeSample(b.samples[0], evTs));
+              }
+              dispatched = true;
+              // Como máximo un lote move/down por frame si ya superamos el presupuesto,
+              // respetando la cadencia real de rAF del navegador.
+              if (dispatched && b.type === "up") break;
+            }
+            if (idx < batches.length) {
+              requestAnimationFrame(step);
+            } else {
+              // Un fotograma adicional para capturar el renderCpu del último lote.
+              requestAnimationFrame(() => resolve());
+            }
+          };
+          requestAnimationFrame(step);
+        });
+      }
+    } finally {
+      this.strokeDiag.replaying = false;
+      this.lastReplayCommitted = this.history.status.size > historyBefore;
+    }
+
+    return this.getStrokeDiagSummary();
+  }
+
   debugState(): DiagSnapshot {
     return {
       host: this.host,
@@ -2494,28 +2796,53 @@ export class Editor {
 
   // -------------------------------------------------------------- entrada
 
+  private currentInkTipScreen(): { x: number; y: number } | null {
+    if (this.toolId !== "brush") return null;
+    const bt = this.tools.brush as BrushTool;
+    const w = bt.getCurrentTipWorld();
+    if (!w) return null;
+    return this.camera.worldToScreen(w);
+  }
+
   private onStart(s: InputSample): void {
+    const t0 = this.strokeDiag.enabled
+      ? this.strokeDiag.onStrokeStart(s, this.camera.width, this.camera.height)
+      : 0;
     this.trackPen(s);
     this.cursor = { x: s.x, y: s.y };
     this.activeTool.onDown(this.ctx(), s);
     this.overlayLayer.invalidate();
+    if (t0 > 0) {
+      this.strokeDiag.onStrokeProcessed(t0, s.t, this.currentInkTipScreen());
+    }
   }
 
   private onMove(samples: InputSample[], predicted: InputSample[]): void {
+    const t0 = this.strokeDiag.enabled
+      ? this.strokeDiag.onStrokeMoveStart(samples, predicted)
+      : 0;
     const last = samples[samples.length - 1];
     this.trackPen(last);
     this.cursor = { x: last.x, y: last.y };
     this.activeTool.onMove(this.ctx(), samples, predicted);
     this.overlayLayer.invalidate();
+    if (t0 > 0) {
+      this.strokeDiag.onStrokeProcessed(t0, last.t, this.currentInkTipScreen());
+    }
   }
 
   private onEnd(s: InputSample): void {
+    const t0 = this.strokeDiag.enabled ? performance.now() : 0;
     this.activeTool.onUp(this.ctx(), s);
     this.overlayLayer.invalidate();
     this.emitState();
+    if (t0 > 0) {
+      this.strokeDiag.onStrokeEnd(s, t0);
+    }
   }
 
   private onCancel(): void {
+    if (this.strokeDiag.enabled) this.strokeDiag.onStrokeCancel();
     this.activeTool.onCancel(this.ctx());
     this.wet = null;
     this.wetLayer.invalidate();
@@ -2859,11 +3186,16 @@ export class Editor {
   }
 
   private frame(now: number): void {
+    const diagOn = this.strokeDiag.enabled;
+    const frameStart = diagOn ? performance.now() : 0;
+    if (diagOn) this.strokeDiag.onFrameBegin(frameStart);
+
     const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
     this.fps = this.fps * 0.9 + (dt > 0 ? 1 / dt : 60) * 0.1;
 
     if (this.needsResize) this.resize();
+    let renderedWork = false;
 
     // El espacio tiene el puntero.
     const enEspacio = this.mode3d && this.viewport3dInstance !== null;
@@ -2911,6 +3243,7 @@ export class Editor {
     }
 
     if (this.inkLayer.dirty) {
+      renderedWork = true;
       // El compositor compone todas las capas (orden, opacidad, relleno, fusión,
       // máscara, alfa y recorte) y pinta en vivo el trazo húmedo dentro de la
       // capa activa (o su máscara, en modo máscara). Si la vista previa pinta
@@ -2944,6 +3277,7 @@ export class Editor {
     }
 
     if (this.matter.dirty) {
+      renderedWork = true;
       // Cada capa de materia se rinde y compone con su opacidad/fusión sobre un
       // único lienzo que se muestra encima de la tinta. Se rinde tambien con el
       // espacio delante: la materia es una de las cosas que hay que poder ver
@@ -2953,6 +3287,7 @@ export class Editor {
     }
 
     if (this.wetLayer.dirty) {
+      renderedWork = true;
       // El trazo húmedo se compone dentro de la capa activa (compositor), así
       // respeta su opacidad/fusión/máscara/alfa. EXCEPTO cuando pinta sobre la
       // materia (toggle "Hacer materia" del pincel): las capas de materia no se
@@ -2966,6 +3301,7 @@ export class Editor {
     }
 
     if (this.overlayLayer.dirty) {
+      renderedWork = true;
       this.overlayLayer.clear();
       this.overlayRenderer.render(this.overlayLayer, this.overlayState(), this.camera);
       this.overlayLayer.dirty = false;
@@ -2977,6 +3313,8 @@ export class Editor {
     // se queda a la vista para poder seguir trabajando en la tinta con el espacio
     // delante. Ese es el punto: no hay que salir de un modo para estar en el otro.
     this.viewport3dInstance?.frame();
+
+    if (diagOn) this.strokeDiag.onFrameEnd(frameStart, renderedWork);
   }
 
   /** ¿La vista previa vive en la capa húmeda (materia) y no en la tinta? */
@@ -3046,6 +3384,7 @@ export class Editor {
       selectPivot: this.selection.pivot(this.doc),
       selectOp: this.selectOp,
       isSelectTool: this.toolId === "select",
+      diagRefDot: this.strokeDiag.currentRefDot,
     };
   }
 

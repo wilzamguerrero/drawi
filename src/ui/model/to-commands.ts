@@ -216,5 +216,22 @@ export function buildCommands(editor: Editor, state: EditorState, hooks: MenuHoo
     walk(domain.children, editor, state, [domainLabel], tabId, inDock(domain), radial, out);
   }
 
+  if (hooks.diagnostics) {
+    out.push({
+      id: "stroke-diagnostics",
+      label: "Diagnóstico de trazo y latencia",
+      icon: "help",
+      keywords: "diag diagnostico trazo latencia rendimiento performance fps ab estabilizador",
+      trail: ["Sistema"],
+      kind: "action",
+      run: () => hooks.diagnostics?.(),
+      edit: null,
+      dockTab: null,
+      radialPath: null,
+      on: editor.strokeDiag.enabled,
+      disabled: false,
+    });
+  }
+
   return out;
 }

@@ -6,6 +6,7 @@ import type { Body } from "../physics/world";
 import { GIZMO, type SymmetryHandle, type SymmetryState } from "../symmetry/symmetry";
 import type { Camera } from "./camera";
 import type { Layer } from "./layer";
+import type { StrokeRefDot } from "../app/stroke-diagnostics";
 
 const ACCENT = "#4f8cff";
 const ACCENT_SOFT = "rgba(79, 140, 255, 0.22)";
@@ -43,6 +44,8 @@ export interface OverlayState {
   selectPivot?: Vec2 | null;
   selectOp?: import("../app/editor").SelectOp;
   isSelectTool?: boolean;
+  /** Punto de referencia crudo del diagnóstico de latencia (mismo fotograma que la tinta). */
+  diagRefDot?: StrokeRefDot | null;
 }
 
 /**
@@ -80,8 +83,64 @@ export class OverlayRenderer {
     if (state.cursor && !state.previewShape) {
       this.drawCursor(ctx, state.cursor, state.cursorRadius);
     }
+    if (state.diagRefDot) {
+      this.drawDiagRefDot(ctx, state.diagRefDot);
+    }
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  /**
+   * Punto de referencia del diagnóstico de latencia: se pinta en la última
+   * coordenada CRUDA recibida del lápiz (sin suavizado ni pincel) dentro del
+   * mismo fotograma que la tinta, junto a un vector hasta la punta procesada.
+   */
+  private drawDiagRefDot(ctx: CanvasRenderingContext2D, dotState: StrokeRefDot): void {
+    ctx.save();
+    // Vector desde la punta de tinta procesada hasta el punto crudo del lápiz.
+    if (dotState.inkX !== null && dotState.inkY !== null && dotState.lagPx > 1.5) {
+      ctx.beginPath();
+      ctx.moveTo(dotState.inkX, dotState.inkY);
+      ctx.lineTo(dotState.rawX, dotState.rawY);
+      ctx.strokeStyle = "rgba(255, 64, 160, 0.78)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Marca sutil en la punta de tinta procesada.
+      ctx.beginPath();
+      ctx.arc(dotState.inkX, dotState.inkY, 3.2, 0, TAU);
+      ctx.fillStyle = "#38e8ff";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(10,12,18,0.85)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Punto crudo del lápiz: mira + núcleo magenta de alto contraste.
+    const x = dotState.rawX;
+    const y = dotState.rawY;
+    ctx.beginPath();
+    ctx.moveTo(x - 8, y);
+    ctx.lineTo(x + 8, y);
+    ctx.moveTo(x, y - 8);
+    ctx.lineTo(x, y + 8);
+    ctx.strokeStyle = "rgba(10,12,18,0.85)";
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    ctx.strokeStyle = "#ff2e93";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(x, y, 4.2, 0, TAU);
+    ctx.fillStyle = "#ff2e93";
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
   }
 
   private drawCursor(ctx: CanvasRenderingContext2D, p: Vec2, radius: number): void {

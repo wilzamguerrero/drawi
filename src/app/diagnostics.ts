@@ -2,6 +2,16 @@ import { clear, el } from "../ui/dom";
 import { rectIntersects, type Rect } from "../scene/types";
 import type { Camera } from "../render/camera";
 import type { SceneDocument } from "../scene/document";
+import {
+  buildSyntheticStroke,
+  type AbRunSnapshot,
+  type AbSettingsSnapshot,
+  type RecordedStroke,
+  type StageStats,
+  type StrokeDiagnostics,
+  type StrokeDiagSummary,
+} from "./stroke-diagnostics";
+import { SMOOTH_MODE_LABELS, type SmoothMode } from "../stroke/types";
 
 /** Referencia a un lienzo del pipeline para poder sondearlo. */
 export interface DiagCanvasRef {
@@ -37,9 +47,8 @@ probeCanvas.height = 96;
 
 /**
  * Sondea un lienzo: lo dibuja reducido en `probeCanvas` y cuenta los píxeles
- * con alfa apreciable. Funciona igual para 2D y WebGL (vía `drawImage`); en
- * WebGL sin `preserveDrawingBuffer` el búfer puede salir vacío tras el frame,
- * así que un 0 ahí no es concluyente y se anota.
+ * con alfa apreciable. Solo se usa en la pestaña "Pipeline y visibilidad",
+ * nunca durante el diagnóstico de rendimiento del trazo.
  */
 function probe(canvas: HTMLCanvasElement, webgl: boolean): Probe {
   const pw = probeCanvas.width;
@@ -68,92 +77,717 @@ function probe(canvas: HTMLCanvasElement, webgl: boolean): Probe {
 function topAt(x: number, y: number): string {
   const node = document.elementFromPoint(x, y) as HTMLElement | null;
   if (!node) return "nada";
-  const cls = node.className && typeof node.className === "string" ? `.${node.className.trim().split(/\s+/)[0]}` : "";
+  const cls =
+    node.className && typeof node.className === "string"
+      ? `.${node.className.trim().split(/\s+/)[0]}`
+      : "";
   const layer = node.classList?.contains("layer") ? " ✓lienzo" : "";
   return `${node.tagName.toLowerCase()}${cls}${layer}`;
 }
 
 /** Lo que el panel necesita del editor (evita el acoplamiento con su clase). */
 export interface DiagHost {
+  readonly strokeDiag: StrokeDiagnostics;
   debugState(): DiagSnapshot;
   resetView(): void;
   fitView(): void;
   invalidateAll(): void;
   status(message: string): void;
+  setStrokeDiagEnabled(on: boolean): void;
+  setStrokeDiagRefDot(on: boolean): void;
+  getAbSettings(): AbSettingsSnapshot;
+  captureAbOriginals(): AbSettingsSnapshot;
+  applyAbSettings(patch: Partial<AbSettingsSnapshot>): void;
+  restoreAbOriginals(): void;
+  getStrokeDiagSummary(): StrokeDiagSummary;
+  replayStroke(
+    stroke?: RecordedStroke,
+    opts?: { resetMetrics?: boolean; undoPrevious?: boolean; fast?: boolean },
+  ): Promise<StrokeDiagSummary>;
+  cancelReplay(): void;
 }
 
+type DiagTab = "perf" | "pipeline";
+
 const fmt = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(2));
+const fmtMs = (v: number | null): string => (v === null ? "—" : `${v.toFixed(2)} ms`);
+const fmtPx = (v: number | null): string => (v === null ? "—" : `${v.toFixed(1)} px`);
 const rectStr = (r: Rect): string => `${fmt(r.x)}, ${fmt(r.y)} · ${fmt(r.w)}×${fmt(r.h)}`;
 
 /**
- * Panel de diagnóstico del pipeline de dibujo.
+ * Panel de diagnóstico integrado (Ctrl+Alt+D / Ctrl+Alt+P).
  *
- * Se abre con Ctrl+Alt+D (o `window.__drawiDiag.toggle()`). Muestra en vivo el
- * tamaño real de cada lienzo, la cámara, las capas, un SONDEO de píxeles (¿el
- * lienzo de tinta tiene algo pintado?) y qué elemento tapa el centro. Con eso se
- * distingue "no se pinta" (fallo del compositor/cámara) de "se pinta pero no se
- * ve" (CSS/algo encima). No toca el documento; solo lee y repinta.
+ * Incluye dos pestañas:
+ * - "Trazo y latencia": instrumentación en vivo del recorrido del trazo, punto
+ *   de referencia crudo en el lienzo, pruebas A/B reproducibles y métricas p50/p95.
+ * - "Pipeline y visibilidad": sondeo de píxeles y capas (el inspector clásico).
+ *
+ * El refresco DOM corre a baja frecuencia (~3.3 Hz / 300 ms) y la instrumentación
+ * se apaga por completo cuando se desactiva o cierra el panel.
  */
 export class Diagnostics {
   readonly el: HTMLElement;
   private body: HTMLElement;
+  private controlsMount: HTMLElement;
+  private metricsMount: HTMLElement;
+  private tabPerfBtn: HTMLElement;
+  private tabPipeBtn: HTMLElement;
   private timer = 0;
   private visible = false;
+  private tab: DiagTab = "perf";
+  private lastText = "";
+  private controlsDirty = true;
+  /** Aviso opcional para sincronizar botones de barra (ej. TopBar). */
+  onVisibilityChange?: (visible: boolean) => void;
 
   constructor(private host: DiagHost) {
-    this.body = el("div", { class: "diag-body" });
-    const btn = (label: string, on: () => void): HTMLElement => {
-      const b = el("button", { class: "diag-btn" }, [label]);
+    this.controlsMount = el("div", { class: "diag-controls" });
+    this.metricsMount = el("div", { class: "diag-metrics" });
+    this.body = el("div", { class: "diag-body" }, [this.controlsMount, this.metricsMount]);
+
+    const btn = (label: string, on: () => void, cls = "diag-btn"): HTMLElement => {
+      const b = el("button", { class: cls, type: "button" }, [label]);
       b.addEventListener("click", on);
       return b;
     };
+
+    this.tabPerfBtn = btn("Trazo y latencia", () => this.setTab("perf"), "diag-tab is-active");
+    this.tabPipeBtn = btn("Pipeline", () => this.setTab("pipeline"), "diag-tab");
+
     const bar = el("div", { class: "diag-bar" }, [
-      el("strong", {}, ["Diagnóstico de render"]),
-      btn("Restablecer cámara", () => this.host.resetView()),
-      btn("Ajustar", () => this.host.fitView()),
-      btn("Repintar", () => this.host.invalidateAll()),
+      el("strong", {}, ["Diagnóstico"]),
+      el("div", { class: "diag-tabs" }, [this.tabPerfBtn, this.tabPipeBtn]),
       btn("Copiar", () => this.copy()),
       btn("Cerrar", () => this.hide()),
     ]);
     this.el = el("div", { class: "diag-overlay" }, [bar, this.body]);
   }
 
-  // __APPEND3__
-  private lastText = "";
-
   toggle(): void {
     if (this.visible) this.hide();
-    else this.show();
+    else this.show("perf");
   }
 
-  show(): void {
+  openPerf(): void {
+    this.show("perf");
+  }
+
+  openPipeline(): void {
+    this.show("pipeline");
+  }
+
+  setTab(tab: DiagTab): void {
+    this.tab = tab;
+    this.tabPerfBtn.classList.toggle("is-active", tab === "perf");
+    this.tabPipeBtn.classList.toggle("is-active", tab === "pipeline");
+    this.controlsDirty = true;
+    if (tab === "perf" && this.visible && !this.host.strokeDiag.enabled) {
+      this.host.setStrokeDiagEnabled(true);
+    }
+    this.refresh();
+  }
+
+  show(tab?: DiagTab): void {
+    if (tab) this.tab = tab;
+    this.tabPerfBtn.classList.toggle("is-active", this.tab === "perf");
+    this.tabPipeBtn.classList.toggle("is-active", this.tab === "pipeline");
     if (!this.el.isConnected) document.body.appendChild(this.el);
     this.visible = true;
     this.el.classList.add("is-open");
+    this.onVisibilityChange?.(true);
+    this.controlsDirty = true;
+    if (this.tab === "perf") {
+      this.host.setStrokeDiagEnabled(true);
+    }
     this.refresh();
-    console.log("[drawi] Diagnóstico de render\n" + this.lastText);
     window.clearInterval(this.timer);
-    this.timer = window.setInterval(() => this.refresh(), 400);
+    // Baja frecuencia (300 ms ≈ 3.3 Hz) para no competir con el bucle de dibujo.
+    this.timer = window.setInterval(() => this.refresh(), 300);
   }
 
   hide(): void {
     this.visible = false;
     this.el.classList.remove("is-open");
+    this.onVisibilityChange?.(false);
     window.clearInterval(this.timer);
     this.timer = 0;
+    this.host.cancelReplay();
+    // Apaga la instrumentación al cerrar para costo 0 en uso normal.
+    this.host.setStrokeDiagEnabled(false);
   }
 
   private copy(): void {
     const text = this.lastText;
-    console.log("[drawi] Diagnóstico de render\n" + text);
+    console.log("[drawi] Diagnóstico\n" + text);
     navigator.clipboard?.writeText(text).then(
       () => this.host.status("Diagnóstico copiado"),
       () => this.host.status("No se pudo copiar (mira la consola)"),
     );
   }
 
-  /** Recolecta el estado del pipeline, lo pinta en el panel y arma el veredicto. */
   private refresh(): void {
+    if (!this.visible) return;
+    if (this.tab === "perf") {
+      this.refreshPerf();
+    } else {
+      this.refreshPipeline();
+    }
+  }
+
+  // ------------------------------------------------ pestaña: trazo y latencia
+
+  private refreshPerf(): void {
+    const uiStart = performance.now();
+    const diag = this.host.strokeDiag;
+    const summary = this.host.getStrokeDiagSummary();
+
+    if (this.controlsDirty) {
+      this.renderPerfControls(summary);
+      this.controlsDirty = false;
+    }
+
+    clear(this.metricsMount);
+    const out: string[] = [];
+
+    const section = (title: string): void => {
+      this.metricsMount.appendChild(el("div", { class: "diag-h" }, [title]));
+      out.push(`== ${title}`);
+    };
+    const line = (k: string, val: string, cls = ""): void => {
+      this.metricsMount.appendChild(
+        el("div", { class: `diag-row ${cls}`.trim() }, [
+          el("span", { class: "diag-k" }, [k]),
+          el("span", { class: "diag-v" }, [val]),
+        ]),
+      );
+      out.push(`${k}: ${val}`);
+    };
+
+    // 1. Etapas del trazo (p50 / p95)
+    section("Recorrido del trazo (mediana p50 / percentil 95)");
+    const table = el("table", { class: "diag-table" });
+    table.appendChild(
+      el("thead", {}, [
+        el("tr", {}, [
+          el("th", {}, ["Etapa"]),
+          el("th", { class: "num" }, ["p50"]),
+          el("th", { class: "num" }, ["p95"]),
+          el("th", { class: "num" }, ["n"]),
+        ]),
+      ]),
+    );
+    const tbody = el("tbody");
+    const addStageRow = (
+      name: string,
+      stats: StageStats,
+      unit: "ms" | "px" = "ms",
+      note?: string,
+    ): void => {
+      const f = unit === "px" ? fmtPx : fmtMs;
+      const p50 = stats.count > 0 ? f(stats.p50) : note ?? "sin datos";
+      const p95 = stats.count > 0 ? f(stats.p95) : "—";
+      tbody.appendChild(
+        el("tr", {}, [
+          el("td", {}, [name]),
+          el("td", { class: "num" }, [p50]),
+          el("td", { class: "num" }, [p95]),
+          el("td", { class: "num muted" }, [String(stats.count)]),
+        ]),
+      );
+      out.push(`  ${name}: p50=${p50} p95=${p95} (n=${stats.count})`);
+    };
+
+    addStageRow("Evento → Handler", summary.eventDispatch);
+    addStageRow("Suavizado + Pincel", summary.brushCalc);
+    addStageRow("Espera hasta rAF", summary.frameWait);
+    addStageRow("CPU Render (intermedia*)", summary.renderCpu);
+    addStageRow("Total → Envío render*", summary.totalToSubmit);
+    if (summary.gpu.available) {
+      addStageRow("GPU (WebGL 2, separado)", summary.gpu);
+    } else {
+      const naCell = el("td", { class: "muted" }, [
+        `no disponible — ${summary.gpu.reason}`,
+      ]) as HTMLTableCellElement;
+      naCell.colSpan = 3;
+      tbody.appendChild(
+        el("tr", { class: "is-na" }, [
+          el("td", {}, ["GPU (separado)"]),
+          naCell,
+        ]),
+      );
+      out.push(`  GPU: no disponible (${summary.gpu.reason})`);
+    }
+    addStageRow("Desfase punto vs tinta", summary.spatialLagPx, "px");
+    addStageRow("Costo propio panel UI", summary.diagUiMs);
+    table.appendChild(tbody);
+    this.metricsMount.appendChild(table);
+
+    this.metricsMount.appendChild(
+      el("div", { class: "diag-note" }, [
+        "* Envío a render es una medición intermedia: requestAnimationFrame corre antes del repintado del navegador. Para comparar latencia visible con Photoshop usa cámara lenta (120–240 fps) con la misma tableta, pantalla y equipo.",
+      ]),
+    );
+
+    // 2. Comparación A/B si existe A o B
+    if (diag.snapshotA || diag.snapshotB) {
+      section("Comparación A / B (mismo trazo, lienzo y capas)");
+      this.renderAbComparison(diag.snapshotA, diag.snapshotB, out);
+    }
+
+    // 3. Tareas concurrentes
+    section("Tareas concurrentes (coincidencia con trazo)");
+    const bgRow = (label: string, s: StrokeDiagSummary["bgTasks"]["history"]): void => {
+      const val =
+        s.count === 0
+          ? "0 eventos"
+          : `${s.count} (${s.duringStroke} en trazo) · máx ${s.maxMs.toFixed(2)} ms · total ${s.totalMs.toFixed(1)} ms`;
+      line(label, val, s.duringStroke > 0 ? "is-warn" : "");
+    };
+    bgRow("Historial", summary.bgTasks.history);
+    bgRow("Miniaturas", summary.bgTasks.thumbnails);
+    bgRow("Autoguardado", summary.bgTasks.autosave);
+
+    // 4. Contexto del motor y lienzo
+    const c = summary.context;
+    section("Motor, lienzo y capas");
+    line("Pincel activo", c.brushPipeline);
+    line("Tinta / Ráster", c.inkEngine);
+    line("Materia / Acuarela", `${c.matterEngine} · ${c.aquaEngine}`);
+    line("WebGPU", c.webgpuStatus);
+    line("Timer GPU", c.gpuTimerStatus);
+    line(
+      "Lienzo",
+      `${c.canvasCssW}×${c.canvasCssH} css · ${c.canvasBackingW}×${c.canvasBackingH} px · DPR ${fmt(c.dpr)}`,
+    );
+    line("Capas", `${c.layerCount} total (${c.visibleLayerCount} visibles) · activa: ${c.activeLayerKind}`);
+    line(
+      "Sesión",
+      `${summary.strokesMeasured} trazos · ${summary.framesMeasured} frames · ${summary.enabled ? "ACTIVO" : "PAUSADO"}`,
+    );
+
+    // 5. Lectura / Veredicto orientado a configuración
+    section("Lectura diagnóstica");
+    for (const v of this.perfVerdicts(summary)) {
+      line("•", v);
+    }
+
+    this.lastText = out.join("\n");
+    const uiMs = Math.max(0, performance.now() - uiStart);
+    this.host.strokeDiag.recordDiagUiCost(uiMs);
+  }
+
+  private renderPerfControls(summary: StrokeDiagSummary): void {
+    clear(this.controlsMount);
+    const diag = this.host.strokeDiag;
+    const s = summary.settings;
+    const orig = diag.originalSettings;
+
+    const btn = (label: string, on: () => void, cls = "diag-btn"): HTMLElement => {
+      const b = el("button", { class: cls, type: "button" }, [label]);
+      b.addEventListener("click", on);
+      return b;
+    };
+
+    // Fila 1: Estado y punto de referencia
+    const row1 = el("div", { class: "diag-ctrl-row" }, [
+      btn(
+        diag.enabled ? "Medición: ON" : "Medición: OFF",
+        () => {
+          this.host.setStrokeDiagEnabled(!diag.enabled);
+          this.controlsDirty = true;
+          this.refreshPerf();
+        },
+        diag.enabled ? "diag-btn is-on" : "diag-btn",
+      ),
+      btn(
+        diag.showRefDot ? "Punto ref: ON" : "Punto ref: OFF",
+        () => {
+          this.host.setStrokeDiagRefDot(!diag.showRefDot);
+          this.controlsDirty = true;
+          this.refreshPerf();
+        },
+        diag.showRefDot ? "diag-btn is-on" : "diag-btn",
+      ),
+      btn("Limpiar métricas", () => {
+        diag.resetMetrics();
+        this.refreshPerf();
+      }),
+    ]);
+    this.controlsMount.appendChild(row1);
+
+    // Fila 2: Grabación y reproducción reproducible
+    const recLabel = diag.lastRecordedStroke
+      ? diag.lastRecordedStroke.label
+      : "Sin trazo grabado (se usará el sintético)";
+    const row2 = el("div", { class: "diag-ctrl-row" }, [
+      btn(
+        diag.recordingArmed ? "Grabando próximo trazo…" : "Grabar trazo",
+        () => {
+          diag.recordingArmed = !diag.recordingArmed;
+          if (!diag.enabled) this.host.setStrokeDiagEnabled(true);
+          this.host.status(
+            diag.recordingArmed
+              ? "Dibuja un trazo con el lápiz para grabarlo"
+              : "Grabación cancelada",
+          );
+          this.controlsDirty = true;
+          this.refreshPerf();
+        },
+        diag.recordingArmed ? "diag-btn is-warn-btn" : "diag-btn",
+      ),
+      btn("Trazo sintético", () => {
+        const ctx = summary.context;
+        diag.setRecordedStroke(buildSyntheticStroke(ctx.canvasCssW || 800, ctx.canvasCssH || 600));
+        this.controlsDirty = true;
+        this.refreshPerf();
+      }),
+      btn(
+        summary.replaying ? "Reproduciendo…" : "Reproducir trazo",
+        () => {
+          void this.host.replayStroke().then(() => {
+            this.controlsDirty = true;
+            this.refreshPerf();
+          });
+        },
+        "diag-btn is-accent",
+      ),
+    ]);
+    this.controlsMount.appendChild(row2);
+    this.controlsMount.appendChild(el("div", { class: "diag-subnote" }, [`Trazo A/B: ${recLabel}`]));
+
+    // Fila 3: Ajustes A/B (cambiar uno a la vez + restaurar originales)
+    const abBox = el("div", { class: "diag-ab-box" });
+    const diffList = orig ? describeSettingDiffs(orig, s) : [];
+    abBox.appendChild(
+      el("div", { class: "diag-ab-head" }, [
+        el("span", {}, [
+          diffList.length === 0
+            ? "Ajustes A/B (originales)"
+            : `Ajustes A/B · cambiado: ${diffList.join(", ")}`,
+        ]),
+        btn("Restaurar originales", () => {
+          this.host.restoreAbOriginals();
+          this.controlsDirty = true;
+          this.refreshPerf();
+        }),
+      ]),
+    );
+
+    // Estabilizador ON/OFF + Modo + Intensidad
+    const modeSel = el("select", { class: "diag-select" }) as HTMLSelectElement;
+    (["pulled-string", "moving-average", "ema", "inertia"] as SmoothMode[]).forEach((m) => {
+      const opt = el("option", { value: m }, [SMOOTH_MODE_LABELS[m]]) as HTMLOptionElement;
+      if (m === s.smoothMode) opt.selected = true;
+      modeSel.appendChild(opt);
+    });
+    modeSel.addEventListener("change", () => {
+      this.host.applyAbSettings({ smoothMode: modeSel.value as SmoothMode });
+      this.controlsDirty = true;
+      this.refreshPerf();
+    });
+
+    const stabVal = s.smoothMode === "pulled-string" ? s.stringLength : s.smoothAmount;
+    const stabRange = el("input", {
+      class: "diag-range",
+      type: "range",
+      min: "0",
+      max: "1",
+      step: "0.05",
+      value: String(Number(stabVal.toFixed(2))),
+    }) as HTMLInputElement;
+    stabRange.addEventListener("input", () => {
+      const v = Number(stabRange.value);
+      if (s.smoothMode === "pulled-string") {
+        this.host.applyAbSettings({ stringLength: v, smoothAmount: v });
+      } else {
+        this.host.applyAbSettings({ smoothAmount: v });
+      }
+      this.controlsDirty = true;
+      this.refreshPerf();
+    });
+
+    abBox.appendChild(
+      el("div", { class: "diag-ctrl-row" }, [
+        btn(
+          s.stabilizerEnabled ? "Estabilizador: ON" : "Estabilizador: OFF",
+          () => {
+            this.host.applyAbSettings({ stabilizerEnabled: !s.stabilizerEnabled });
+            this.controlsDirty = true;
+            this.refreshPerf();
+          },
+          s.stabilizerEnabled ? "diag-btn is-on" : "diag-btn",
+        ),
+        modeSel,
+        el("label", { class: "diag-slider-lbl" }, [
+          `Fuerza ${Math.round(stabVal * 100)}%`,
+          stabRange,
+        ]),
+      ]),
+    );
+
+    // Espaciado ráster + Predicción
+    const spacingRange = el("input", {
+      class: "diag-range",
+      type: "range",
+      min: "0.02",
+      max: "0.5",
+      step: "0.02",
+      value: String(Number(s.rasterSpacing.toFixed(2))),
+    }) as HTMLInputElement;
+    spacingRange.addEventListener("input", () => {
+      this.host.applyAbSettings({ rasterSpacing: Number(spacingRange.value) });
+      this.controlsDirty = true;
+      this.refreshPerf();
+    });
+
+    abBox.appendChild(
+      el("div", { class: "diag-ctrl-row" }, [
+        btn(
+          s.prediction ? "Predicción: ON" : "Predicción: OFF",
+          () => {
+            this.host.applyAbSettings({ prediction: !s.prediction });
+            this.controlsDirty = true;
+            this.refreshPerf();
+          },
+          s.prediction ? "diag-btn is-on" : "diag-btn",
+        ),
+        el("label", { class: "diag-slider-lbl" }, [
+          `Espaciado ráster ${Math.round(s.rasterSpacing * 100)}%`,
+          spacingRange,
+        ]),
+      ]),
+    );
+
+    // Captura A / B + Prueba rápida Estabilizador ON vs OFF
+    abBox.appendChild(
+      el("div", { class: "diag-ctrl-row" }, [
+        btn("Guardar A", () => {
+          diag.snapshotA = {
+            tag: "A",
+            label: shortSettingsLabel(this.host.getAbSettings()),
+            capturedAt: Date.now(),
+            strokeLabel: diag.lastRecordedStroke?.label ?? "trazo en vivo",
+            settings: this.host.getAbSettings(),
+            summary: this.host.getStrokeDiagSummary(),
+          };
+          this.refreshPerf();
+        }),
+        btn("Guardar B", () => {
+          diag.snapshotB = {
+            tag: "B",
+            label: shortSettingsLabel(this.host.getAbSettings()),
+            capturedAt: Date.now(),
+            strokeLabel: diag.lastRecordedStroke?.label ?? "trazo en vivo",
+            settings: this.host.getAbSettings(),
+            summary: this.host.getStrokeDiagSummary(),
+          };
+          this.refreshPerf();
+        }),
+        btn(
+          "Auto A/B: Estab. ON vs OFF",
+          () => {
+            void this.runStabilizerAb();
+          },
+          "diag-btn is-accent",
+        ),
+      ]),
+    );
+
+    abBox.appendChild(
+      el("div", { class: "diag-subnote" }, [
+        "Usa la reproducción para comparar el procesamiento interno y valida con el lápiz real cómo se siente.",
+      ]),
+    );
+
+    this.controlsMount.appendChild(abBox);
+  }
+
+  /** Ejecuta automáticamente la comparación A (Estab. ON) vs B (Estab. OFF) con el mismo trazo. */
+  async runStabilizerAb(opts?: { fast?: boolean }): Promise<{ a: AbRunSnapshot; b: AbRunSnapshot }> {
+    const diag = this.host.strokeDiag;
+    if (!diag.originalSettings) this.host.captureAbOriginals();
+    const before = this.host.getAbSettings();
+
+    // A: Estabilizador ON (mantiene el modo/fuerza actuales o 0.35 por defecto)
+    this.host.applyAbSettings({
+      stabilizerEnabled: true,
+      smoothMode: before.smoothMode,
+      smoothAmount: before.smoothAmount > 0.01 ? before.smoothAmount : 0.35,
+      stringLength: before.stringLength > 0.01 ? before.stringLength : 0.35,
+    });
+    const sumA = await this.host.replayStroke(undefined, {
+      resetMetrics: true,
+      undoPrevious: true,
+      fast: opts?.fast,
+    });
+    const snapA: AbRunSnapshot = {
+      tag: "A",
+      label: `Estab. ON (${shortSettingsLabel(sumA.settings)})`,
+      capturedAt: Date.now(),
+      strokeLabel: diag.lastRecordedStroke?.label ?? "trazo sintético",
+      settings: sumA.settings,
+      summary: sumA,
+    };
+    diag.snapshotA = snapA;
+
+    // B: Estabilizador OFF (solo cambia ese ajuste)
+    this.host.applyAbSettings({ stabilizerEnabled: false });
+    const sumB = await this.host.replayStroke(undefined, {
+      resetMetrics: true,
+      undoPrevious: true,
+      fast: opts?.fast,
+    });
+    const snapB: AbRunSnapshot = {
+      tag: "B",
+      label: `Estab. OFF (${shortSettingsLabel(sumB.settings)})`,
+      capturedAt: Date.now(),
+      strokeLabel: diag.lastRecordedStroke?.label ?? "trazo sintético",
+      settings: sumB.settings,
+      summary: sumB,
+    };
+    diag.snapshotB = snapB;
+
+    // Restaura los ajustes previos para no sorprender al usuario.
+    this.host.applyAbSettings(before);
+    this.controlsDirty = true;
+    this.refreshPerf();
+    return { a: snapA, b: snapB };
+  }
+
+  private renderAbComparison(
+    a: AbRunSnapshot | null,
+    b: AbRunSnapshot | null,
+    out: string[],
+  ): void {
+    if (a) out.push(`  A: ${a.label}`);
+    if (b) out.push(`  B: ${b.label}`);
+    const info = el("div", { class: "diag-subnote" }, [
+      `A: ${a ? a.label : "—"}  |  B: ${b ? b.label : "—"}`,
+    ]);
+    this.metricsMount.appendChild(info);
+
+    const table = el("table", { class: "diag-table" });
+    table.appendChild(
+      el("thead", {}, [
+        el("tr", {}, [
+          el("th", {}, ["Etapa (p50 / p95)"]),
+          el("th", { class: "num" }, ["A"]),
+          el("th", { class: "num" }, ["B"]),
+          el("th", { class: "num" }, ["Δ p50"]),
+        ]),
+      ]),
+    );
+    const tbody = el("tbody");
+    const addCmp = (
+      name: string,
+      sa: StageStats | null,
+      sb: StageStats | null,
+      unit: "ms" | "px" = "ms",
+    ): void => {
+      const f = unit === "px" ? (v: number | null) => (v === null ? "—" : v.toFixed(1)) : (v: number | null) => (v === null ? "—" : v.toFixed(2));
+      const aTxt = sa && sa.count > 0 ? `${f(sa.p50)} / ${f(sa.p95)}` : "—";
+      const bTxt = sb && sb.count > 0 ? `${f(sb.p50)} / ${f(sb.p95)}` : "—";
+      let dTxt = "—";
+      let dCls = "num muted";
+      if (sa?.p50 !== null && sa?.p50 !== undefined && sb?.p50 !== null && sb?.p50 !== undefined) {
+        const diff = sb.p50 - sa.p50;
+        const sign = diff > 0 ? "+" : "";
+        dTxt = `${sign}${unit === "px" ? diff.toFixed(1) : diff.toFixed(2)} ${unit}`;
+        dCls = diff < -0.05 ? "num is-good" : diff > 0.05 ? "num is-bad" : "num muted";
+      }
+      tbody.appendChild(
+        el("tr", {}, [
+          el("td", {}, [name]),
+          el("td", { class: "num" }, [aTxt]),
+          el("td", { class: "num" }, [bTxt]),
+          el("td", { class: dCls }, [dTxt]),
+        ]),
+      );
+      out.push(`  ${name}: A=${aTxt} B=${bTxt} delta=${dTxt}`);
+    };
+
+    addCmp("Evento→Handler", a?.summary.eventDispatch ?? null, b?.summary.eventDispatch ?? null);
+    addCmp("Suav.+Pincel", a?.summary.brushCalc ?? null, b?.summary.brushCalc ?? null);
+    addCmp("Espera rAF", a?.summary.frameWait ?? null, b?.summary.frameWait ?? null);
+    addCmp("CPU Render*", a?.summary.renderCpu ?? null, b?.summary.renderCpu ?? null);
+    addCmp("Total→Envío*", a?.summary.totalToSubmit ?? null, b?.summary.totalToSubmit ?? null);
+    addCmp("Desfase (px)", a?.summary.spatialLagPx ?? null, b?.summary.spatialLagPx ?? null, "px");
+
+    table.appendChild(tbody);
+    this.metricsMount.appendChild(table);
+  }
+
+  private perfVerdicts(s: StrokeDiagSummary): string[] {
+    const v: string[] = [];
+    if (s.strokesMeasured === 0) {
+      v.push("Dibuja un trazo o pulsa «Auto A/B: Estab. ON vs OFF» para recolectar muestras.");
+      return v;
+    }
+
+    const lag = s.spatialLagPx.p50 ?? 0;
+    const renderP95 = s.renderCpu.p95 ?? 0;
+    const waitP95 = s.frameWait.p95 ?? 0;
+    const calcP95 = s.brushCalc.p95 ?? 0;
+    const dispP95 = s.eventDispatch.p95 ?? 0;
+
+    if (lag > 4) {
+      v.push(
+        `El punto de referencia va por delante de la tinta (mediana ${lag.toFixed(1)} px, p95 ${fmtPx(s.spatialLagPx.p95)}): el desfase nace entre la muestra y el pincel (estabilizador «${SMOOTH_MODE_LABELS[s.settings.smoothMode]}»). Prueba bajar fuerza o desactivar el estabilizador.`,
+      );
+    } else if (s.spatialLagPx.count > 0) {
+      v.push(
+        `Punto de referencia y tinta van alineados (mediana ${lag.toFixed(1)} px). Si ambos se sienten detrás del lápiz físico, el retraso está en la entrega del evento, espera rAF, render compartido o compositor del navegador.`,
+      );
+    }
+
+    if (renderP95 > 8) {
+      v.push(
+        `CPU Render p95 = ${renderP95.toFixed(2)} ms (alto para 120 Hz / 8.3 ms): recomponer ${s.context.layerCount} capas en Canvas 2D está consumiendo gran parte del fotograma.`,
+      );
+    }
+    if (calcP95 > 4) {
+      v.push(
+        `Suavizado + Pincel p95 = ${calcP95.toFixed(2)} ms: revisa el espaciado del pincel ráster o la reconstrucción de contorno por evento.`,
+      );
+    }
+    if (dispP95 > 12) {
+      v.push(
+        `Evento → Handler p95 = ${dispP95.toFixed(2)} ms: el hilo principal llegó ocupado antes de atender el puntero.`,
+      );
+    }
+    if (waitP95 > 18) {
+      v.push(
+        `Espera hasta rAF p95 = ${waitP95.toFixed(2)} ms: hay fotogramas saltados o tasa de refresco baja.`,
+      );
+    }
+    if (s.bgTasks.history.duringStroke > 0 || s.bgTasks.thumbnails.duringStroke > 0 || s.bgTasks.autosave.duringStroke > 0) {
+      v.push(
+        `Coincidieron tareas de fondo durante/junto al trazo (hist=${s.bgTasks.history.duringStroke}, min=${s.bgTasks.thumbnails.duringStroke}, auto=${s.bgTasks.autosave.duringStroke}).`,
+      );
+    }
+    return v;
+  }
+
+  // --------------------------------------------- pestaña: pipeline (clásica)
+
+  private refreshPipeline(): void {
+    if (this.controlsDirty) {
+      clear(this.controlsMount);
+      const btn = (label: string, on: () => void): HTMLElement => {
+        const b = el("button", { class: "diag-btn", type: "button" }, [label]);
+        b.addEventListener("click", on);
+        return b;
+      };
+      this.controlsMount.appendChild(
+        el("div", { class: "diag-ctrl-row" }, [
+          btn("Restablecer cámara", () => this.host.resetView()),
+          btn("Ajustar", () => this.host.fitView()),
+          btn("Repintar", () => this.host.invalidateAll()),
+        ]),
+      );
+      this.controlsDirty = false;
+    }
+
     const s = this.host.debugState();
     const cam = s.camera;
     const view = cam.visibleBounds(0);
@@ -163,14 +797,14 @@ export class Diagnostics {
     const hasContent = content.w > 0 && content.h > 0;
     const onScreen = hasContent ? rectIntersects(content, view) : false;
 
-    clear(this.body);
+    clear(this.metricsMount);
     const out: string[] = [];
     const section = (title: string): void => {
-      this.body.appendChild(el("div", { class: "diag-h" }, [title]));
+      this.metricsMount.appendChild(el("div", { class: "diag-h" }, [title]));
       out.push(`== ${title}`);
     };
     const line = (k: string, val: string): void => {
-      this.body.appendChild(
+      this.metricsMount.appendChild(
         el("div", { class: "diag-row" }, [
           el("span", { class: "diag-k" }, [k]),
           el("span", { class: "diag-v" }, [val]),
@@ -197,8 +831,6 @@ export class Diagnostics {
 
     section(`Capas (${doc.layers.length})`);
     for (const l of doc.layers) {
-      // Cada tipo cuenta lo suyo: la tinta sus items, la materia sus cuerpos y
-      // la acuarela si tiene pigmento horneado (el fluido vivo está en la GPU).
       const n =
         l.kind === "matter"
           ? doc.physics.bodiesOf(l.id).length
@@ -207,7 +839,10 @@ export class Diagnostics {
             : doc.layerItems(l.id).length;
       const unit = l.kind === "matter" ? "cuerpos" : l.kind === "aqua" ? "horneado" : "it";
       const flags = `${l.kind} · ${n} ${unit} · op ${fmt(l.opacity)} · fill ${fmt(l.fill)} · ${l.blend}`;
-      line(`${l.visible ? "ojo" : " — "} ${l.name}`, flags + (l.id === doc.activeLayerId ? " · ACTIVA" : ""));
+      line(
+        `${l.visible ? "ojo" : " — "} ${l.name}`,
+        flags + (l.id === doc.activeLayerId ? " · ACTIVA" : ""),
+      );
     }
 
     section("Lienzos (respaldo + sondeo de píxeles)");
@@ -295,3 +930,32 @@ export class Diagnostics {
   }
 }
 
+function shortSettingsLabel(s: AbSettingsSnapshot): string {
+  const stab = s.stabilizerEnabled
+    ? `${SMOOTH_MODE_LABELS[s.smoothMode]} ${Math.round((s.smoothMode === "pulled-string" ? s.stringLength : s.smoothAmount) * 100)}%`
+    : "sin estab.";
+  return `${stab} · pred ${s.prediction ? "ON" : "OFF"} · esp ${Math.round(s.rasterSpacing * 100)}%`;
+}
+
+function describeSettingDiffs(orig: AbSettingsSnapshot, cur: AbSettingsSnapshot): string[] {
+  const diffs: string[] = [];
+  if (orig.stabilizerEnabled !== cur.stabilizerEnabled) {
+    diffs.push(`estabilizador=${cur.stabilizerEnabled ? "ON" : "OFF"}`);
+  }
+  if (orig.smoothMode !== cur.smoothMode) {
+    diffs.push(`modo=${SMOOTH_MODE_LABELS[cur.smoothMode]}`);
+  }
+  if (Math.abs(orig.smoothAmount - cur.smoothAmount) > 0.01) {
+    diffs.push(`suavizado=${Math.round(cur.smoothAmount * 100)}%`);
+  }
+  if (Math.abs(orig.stringLength - cur.stringLength) > 0.01) {
+    diffs.push(`cuerda=${Math.round(cur.stringLength * 100)}%`);
+  }
+  if (Math.abs(orig.rasterSpacing - cur.rasterSpacing) > 0.005) {
+    diffs.push(`espaciado=${Math.round(cur.rasterSpacing * 100)}%`);
+  }
+  if (orig.prediction !== cur.prediction) {
+    diffs.push(`predicción=${cur.prediction ? "ON" : "OFF"}`);
+  }
+  return diffs;
+}

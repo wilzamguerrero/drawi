@@ -328,7 +328,10 @@ export function newDocument(editor: Editor): string {
  * cabe en el cupo se recorta antes que perder el autoguardado entero.
  */
 export function autosave(editor: Editor): void {
+  const diag = editor.strokeDiag;
+  const t0 = diag.enabled ? performance.now() : 0;
   saveLocalLossy(projectText(editor));
+  if (diag.enabled) diag.recordBgTask("autosave", "autosave(localStorage)", performance.now() - t0);
 }
 
 /**

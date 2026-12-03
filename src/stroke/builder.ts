@@ -348,20 +348,23 @@ export class StrokeBuilder {
 
     // Rumbo suavizado (unitario). Se mezcla con damp para que gire sin saltos:
     // es la base de la prediccion sintetica y del afilado estable de la punta.
-    const invd = 1 / dWorld;
-    const nx = dx * invd;
-    const ny = dy * invd;
-    if (!this.hasHeading) {
-      this.headX = nx;
-      this.headY = ny;
-      this.hasHeading = true;
-    } else {
-      const k = 1 - Math.exp(-30 * dt);
-      this.headX += (nx - this.headX) * k;
-      this.headY += (ny - this.headY) * k;
-      const hl = Math.hypot(this.headX, this.headY) || 1;
-      this.headX /= hl;
-      this.headY /= hl;
+    // En el primer punto `dWorld === 0`: no inicializar el rumbo con 0/0 (NaN).
+    if (dWorld > 1e-6) {
+      const invd = 1 / dWorld;
+      const nx = dx * invd;
+      const ny = dy * invd;
+      if (!this.hasHeading) {
+        this.headX = nx;
+        this.headY = ny;
+        this.hasHeading = true;
+      } else {
+        const k = 1 - Math.exp(-30 * dt);
+        this.headX += (nx - this.headX) * k;
+        this.headY += (ny - this.headY) * k;
+        const hl = Math.hypot(this.headX, this.headY) || 1;
+        this.headX /= hl;
+        this.headY /= hl;
+      }
     }
 
     // 3. Presion efectiva (con sustituto por velocidad si no hay tableta).

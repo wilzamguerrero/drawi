@@ -4,6 +4,7 @@ import type { Camera } from "./camera";
 import { computeBridges } from "../physics/bridges";
 import { boundingRadius, MAX_POLY_VERTS, SHAPE_CODE, shapeParams, starM } from "../physics/shapes";
 import type { Body } from "../physics/world";
+import { WebGL2GpuTimer } from "../app/stroke-diagnostics";
 
 /** Forma de los puentes entre cuerpos. */
 export type BridgeStyle = "direct" | "torn" | "organic";
@@ -420,6 +421,9 @@ export class FieldRenderer {
   private texHeight = 0;
   private linkTexHeight = 0;
   private lastError: string | null = null;
+  private gpuTimer: WebGL2GpuTimer | null = null;
+  /** Gancho opcional para telemetría GPU no bloqueante (solo activo en diagnóstico). */
+  onGpuSample?: (ms: number, source: string) => void;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -448,6 +452,7 @@ export class FieldRenderer {
     try {
       this.gl = gl;
       this.init(gl);
+      this.gpuTimer = new WebGL2GpuTimer(gl);
       this.available = true;
     } catch (err) {
       this.available = false;
@@ -459,6 +464,14 @@ export class FieldRenderer {
 
   get error(): string | null {
     return this.lastError;
+  }
+
+  get gpuTimerAvailable(): boolean {
+    return this.gpuTimer?.available ?? false;
+  }
+
+  get gpuTimerReason(): string {
+    return this.gpuTimer?.reason ?? "sin contexto WebGL 2";
   }
 
   private init(gl: WebGL2RenderingContext): void {
@@ -616,7 +629,12 @@ export class FieldRenderer {
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    const cb = this.onGpuSample;
+    const timer = cb ? this.gpuTimer : null;
+    if (timer && cb) timer.poll((ms) => cb(ms, "WebGL 2 · Materia (EXT_disjoint_timer_query_webgl2)"));
+    const started = timer ? timer.begin() : false;
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (started && timer) timer.end();
     gl.disable(gl.SCISSOR_TEST);
     gl.bindVertexArray(null);
   }
@@ -779,6 +797,8 @@ export class FieldRenderer {
   dispose(): void {
     const gl = this.gl;
     if (!gl) return;
+    this.gpuTimer?.dispose();
+    this.gpuTimer = null;
     if (this.program) gl.deleteProgram(this.program);
     if (this.vao) gl.deleteVertexArray(this.vao);
     if (this.tex) gl.deleteTexture(this.tex);

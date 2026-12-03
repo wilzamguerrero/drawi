@@ -1,9 +1,8 @@
 /*
- * Panel de diagnóstico del render (Ctrl+Alt+D).
+ * Panel de diagnóstico integrado (Ctrl+Alt+D / Ctrl+Alt+P).
  *
- * Flota sobre TODO (z-index máximo) porque su razón de ser es inspeccionar por
- * qué el lienzo no muestra nada: debe verse aunque otro velo esté encima. Solo
- * aparece con la clase .is-open; mientras tanto no estorba (display:none).
+ * Flota sobre TODO (z-index máximo) para inspeccionar latencia del trazo y
+ * visibilidad del pipeline. Solo aparece con .is-open; cerrado cuesta 0.
  */
 .diag-overlay {
   display: none;
@@ -11,15 +10,15 @@
   left: 16px;
   bottom: 16px;
   z-index: 2147483000;
-  width: min(440px, calc(100vw - 32px));
-  max-height: min(70vh, 640px);
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(82vh, 760px);
   flex-direction: column;
-  background: rgba(14, 14, 17, 0.94);
+  background: rgba(14, 14, 17, 0.95);
   color: #e7e7ea;
   border: 1px solid #2a2a33;
   border-radius: 12px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-  font: 12px/1.45 ui-monospace, "SFMono-Regular", "Consolas", monospace;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58);
+  font: 11.5px/1.45 ui-monospace, "SFMono-Regular", "Consolas", monospace;
   backdrop-filter: blur(8px);
   overflow: hidden;
 }
@@ -39,9 +38,31 @@
 }
 
 .diag-bar strong {
-  margin-right: auto;
   font-size: 12px;
   color: #f4f4f6;
+}
+
+.diag-tabs {
+  display: flex;
+  gap: 4px;
+  margin-right: auto;
+  margin-left: 6px;
+}
+
+.diag-tab {
+  padding: 3px 8px;
+  border: 1px solid #30303a;
+  border-radius: 7px;
+  background: #1c1c22;
+  color: #9e9ea8;
+  font: inherit;
+  cursor: pointer;
+}
+
+.diag-tab.is-active {
+  background: #2b3850;
+  border-color: #4f8cff;
+  color: #eef4ff;
 }
 
 .diag-btn {
@@ -59,9 +80,97 @@
   color: #fff;
 }
 
+.diag-btn.is-on {
+  background: #1d3a2f;
+  border-color: #38b885;
+  color: #d9fff0;
+}
+
+.diag-btn.is-accent {
+  background: #223557;
+  border-color: #4f8cff;
+  color: #e6f0ff;
+}
+
+.diag-btn.is-warn-btn {
+  background: #4a2a1d;
+  border-color: #ff8c42;
+  color: #ffe8d6;
+}
+
 .diag-body {
   padding: 8px 10px 12px;
   overflow: auto;
+}
+
+.diag-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.diag-ctrl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.diag-ab-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 1px solid #262630;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.diag-ab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #b7c6e0;
+  font-size: 11px;
+}
+
+.diag-select {
+  padding: 2px 6px;
+  border: 1px solid #33333d;
+  border-radius: 6px;
+  background: #1c1c23;
+  color: #e7e7ea;
+  font: inherit;
+}
+
+.diag-slider-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #c7c7d1;
+  font-size: 11px;
+}
+
+.diag-range {
+  width: 84px;
+  accent-color: #4f8cff;
+}
+
+.diag-subnote {
+  color: #9393a0;
+  font-size: 10.5px;
+}
+
+.diag-note {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-left: 2px solid #4f8cff;
+  background: rgba(79, 140, 255, 0.08);
+  color: #b8c9e8;
+  font-size: 10.5px;
+  line-height: 1.4;
 }
 
 .diag-h {
@@ -77,14 +186,54 @@
   margin-top: 0;
 }
 
+.diag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.diag-table th,
+.diag-table td {
+  padding: 3px 5px;
+  border-bottom: 1px solid #22222b;
+  text-align: left;
+}
+
+.diag-table th {
+  color: #9a9aa4;
+  font-weight: 600;
+}
+
+.diag-table th.num,
+.diag-table td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.diag-table td.muted {
+  color: #888894;
+}
+
+.diag-table td.is-good {
+  color: #62e3a6;
+}
+
+.diag-table td.is-bad {
+  color: #ff8b8b;
+}
+
 .diag-row {
   display: flex;
   gap: 10px;
   padding: 1px 0;
 }
 
+.diag-row.is-warn .diag-v {
+  color: #ffcf70;
+}
+
 .diag-k {
-  flex: 0 0 140px;
+  flex: 0 0 135px;
   color: #9a9aa4;
   white-space: nowrap;
   overflow: hidden;

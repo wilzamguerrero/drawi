@@ -63,6 +63,19 @@ export class BrushTool implements Tool {
   /** Borrado ráster en curso (modo Borrador con capa de píxeles de destino). */
   private rasterErasing = false;
 
+  /**
+   * Última punta procesada del trazo (en coordenadas de mundo), para medir el
+   * desfase espacial entre el puntero crudo y la tinta en modo diagnóstico.
+   */
+  getCurrentTipWorld(): { x: number; y: number } | null {
+    const b = this.builder;
+    if (!b) return null;
+    const pts = this.raster ? b.points : b.preview;
+    if (pts.length === 0) return null;
+    const last = pts[pts.length - 1];
+    return { x: last.x, y: last.y };
+  }
+
   private isTargetLocked(ctx: ToolContext): boolean {
     const layer = ctx.doc.activeLayer;
     // Si la activa es imagen bloqueada o ink bloqueada, bloquear pintura.

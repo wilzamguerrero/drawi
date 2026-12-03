@@ -236,7 +236,18 @@ export class LayersPanel {
     }
     // Miniaturas: solo si cambió la tinta.
     if (this.editor.doc.inkRevision !== this.thumbRevision) {
-      for (const it of items) if (it.kind === "layer") this.paintThumb(it.layer);
+      const diag = this.editor.strokeDiag;
+      const t0 = diag.enabled ? performance.now() : 0;
+      let count = 0;
+      for (const it of items) {
+        if (it.kind === "layer") {
+          this.paintThumb(it.layer);
+          count++;
+        }
+      }
+      if (diag.enabled && count > 0) {
+        diag.recordBgTask("thumbnails", `miniaturas(${count})`, performance.now() - t0);
+      }
       this.thumbRevision = this.editor.doc.inkRevision;
     } else {
       // La acuarela se mueve sola mientras el fluido sigue vivo, sin tocar
@@ -245,7 +256,18 @@ export class LayersPanel {
       const now = performance.now();
       if (now - this.aquaThumbAt > 250) {
         this.aquaThumbAt = now;
-        for (const it of items) if (it.kind === "layer" && it.layer.kind === "aqua") this.paintThumb(it.layer);
+        const diag = this.editor.strokeDiag;
+        const t0 = diag.enabled ? performance.now() : 0;
+        let count = 0;
+        for (const it of items) {
+          if (it.kind === "layer" && it.layer.kind === "aqua") {
+            this.paintThumb(it.layer);
+            count++;
+          }
+        }
+        if (diag.enabled && count > 0) {
+          diag.recordBgTask("thumbnails", `miniaturas-aqua(${count})`, performance.now() - t0);
+        }
       }
     }
     this.syncHead(state);

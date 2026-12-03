@@ -27,6 +27,8 @@ export class History {
   private future: HistoryEntry[] = [];
   private pending: SceneSnapshot | null = null;
   private limit: number;
+  /** Gancho opcional para telemetría de rendimiento (no cuesta nada si no se asigna). */
+  onMeasure?: (label: string, durationMs: number) => void;
 
   constructor(private doc: SceneDocument, limit = 80) {
     this.limit = limit;
@@ -50,13 +52,17 @@ export class History {
    * descarta sin ensuciar el historial.
    */
   begin(): void {
+    const t0 = this.onMeasure ? performance.now() : 0;
     this.pending = this.doc.snapshot();
+    if (this.onMeasure) this.onMeasure("snapshot(begin)", performance.now() - t0);
   }
 
   commit(label: string): void {
+    const t0 = this.onMeasure ? performance.now() : 0;
     const snapshot = this.pending ?? this.doc.snapshot();
     this.pending = null;
     this.push(label, snapshot);
+    if (this.onMeasure) this.onMeasure(`commit(${label})`, performance.now() - t0);
   }
 
   abort(): void {
@@ -79,7 +85,9 @@ export class History {
 
   /** Registra un cambio instantaneo (un boton, no un gesto). */
   record(label: string, before?: SceneSnapshot): void {
+    const t0 = this.onMeasure ? performance.now() : 0;
     this.push(label, before ?? this.doc.snapshot());
+    if (this.onMeasure) this.onMeasure(`record(${label})`, performance.now() - t0);
   }
 
   private push(label: string, snapshot: SceneSnapshot): void {

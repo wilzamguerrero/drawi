@@ -75,6 +75,7 @@ export interface MenuHooks {
   saveAs(): void;
   exportPng(): void;
   exportSvg(): void;
+  diagnostics?: () => void;
 }
 
 /**
