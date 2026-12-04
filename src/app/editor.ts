@@ -1236,11 +1236,11 @@ export class Editor {
     const layer = this.doc.layerById(layerId);
     if (!layer || layer.kind !== "raster" || !layer.rasterRect) return null;
     const rect = layer.rasterRect;
-    // Supermuestreo equilibrado 1.5x (2.25x más píxeles en DPR 1, nativo en HiDPI)
-    // acotado a 2560 px para mantener buena nitidez con render < 1.5 ms por frame.
-    const minDense = Math.min(2, Math.max(this.dpr, 1.5));
-    const scale = clamp(Math.max(this.dpr * this.camera.zoom, minDense), 1, 3);
-    const maxDim = 2560;
+    // Escala ENTERA exacta (1x en DPR 1, 2x en HiDPI) como Photoshop/Photopea:
+    // evita el reescalado fraccionario (1.33x/1.5x → 1.0x) que creaba batidos
+    // de grosor y bordes irregulares en círculos y líneas finas.
+    const scale = clamp(Math.round(this.dpr * this.camera.zoom), 1, 3);
+    const maxDim = 4096;
     let w = Math.max(1, Math.round(rect.w * scale));
     let h = Math.max(1, Math.round(rect.h * scale));
     const over = Math.max(w / maxDim, h / maxDim, 1);
@@ -1299,6 +1299,8 @@ export class Editor {
     const stroke = new RasterStroke(canvas.width, canvas.height, {
       tintedTip: tipPyramid.full,
       tipPyramid,
+      color: this.color,
+      proceduralHardRound: this.rasterTip.kind === "round" && this.brush.rasterHardness >= 0.75,
       reuseBuffer: this.rasterStrokePool,
       flow: this.brush.rasterFlow,
       spacing: this.brush.rasterSpacing,

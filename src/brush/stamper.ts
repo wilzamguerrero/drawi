@@ -1,6 +1,7 @@
 import { clamp01 } from "../core/math";
 import { Rng } from "../core/rng";
 import { pickTipMip, type TipPyramid } from "./tip";
+import { fillLinearRibbon, fillQuadraticRibbon } from "./ribbon-raster";
 
 /**
  * Estampado ráster incremental, en vivo.
@@ -32,6 +33,10 @@ export interface RasterStrokeOptions {
   tintedTip: HTMLCanvasElement;
   /** Pirámide mipmap opcional de la punta teñida (más nitidez y velocidad). */
   tipPyramid?: TipPyramid;
+  /** Color CSS del pincel (para estampado analítico antialias en punta redonda dura). */
+  color?: string;
+  /** True si la punta es redonda procedural dura (usa `arc()` analítico subpíxel). */
+  proceduralHardRound?: boolean;
   /** Buffer externo reciclable del tamaño del lienzo (evita asignar canvas nuevos). */
   reuseBuffer?: HTMLCanvasElement;
   /** Flujo por estampa (0..1). */
@@ -77,6 +82,7 @@ export class RasterStroke {
   private o: RasterStrokeOptions;
   private rng: Rng;
   private spacing: number;
+  private useRibbon: boolean;
   private acc = 0;
 
   // Estado de la curva Bézier cuadrática de puntos medios:
@@ -126,6 +132,31 @@ export class RasterStroke {
     this.o = opts;
     this.rng = new Rng(opts.seed);
     this.spacing = Math.max(0.01, opts.spacing);
+    this.useRibbon = Boolean(
+      opts.proceduralHardRound &&
+        opts.color &&
+        opts.roundness >= 0.99 &&
+        opts.scatter <= 0 &&
+        opts.scatterCount <= 1 &&
+        opts.sizeJitter <= 0 &&
+        opts.roundnessJitter <= 0 &&
+        opts.flowJitter <= 0 &&
+        opts.opacityJitter <= 0 &&
+        opts.pressureOpacity <= 0 &&
+        opts.pressureFlow <= 0 &&
+        opts.flow >= 0.8,
+    );
+  }
+
+  private expandBounds(bx0: number, by0: number, bx1: number, by1: number): void {
+    if (bx0 < this.minX) this.minX = bx0;
+    if (by0 < this.minY) this.minY = by0;
+    if (bx1 > this.maxX) this.maxX = bx1;
+    if (by1 > this.maxY) this.maxY = by1;
+    if (bx0 < this.incMinX) this.incMinX = bx0;
+    if (by0 < this.incMinY) this.incMinY = by0;
+    if (bx1 > this.incMaxX) this.incMaxX = bx1;
+    if (by1 > this.incMaxY) this.incMaxY = by1;
   }
 
   /** ¿Se ha estampado algo en este trazo? */
@@ -204,23 +235,20 @@ export class RasterStroke {
         bg.setTransform(1, 0, 0, 1, 0, 0);
       }
 
-      const bx0 = px - rr;
-      const by0 = py - rr;
-      const bx1 = px + rr;
-      const by1 = py + rr;
-      if (bx0 < this.minX) this.minX = bx0;
-      if (by0 < this.minY) this.minY = by0;
-      if (bx1 > this.maxX) this.maxX = bx1;
-      if (by1 > this.maxY) this.maxY = by1;
-      if (bx0 < this.incMinX) this.incMinX = bx0;
-      if (by0 < this.incMinY) this.incMinY = by0;
-      if (bx1 > this.incMaxX) this.incMaxX = bx1;
-      if (by1 > this.incMaxY) this.incMaxY = by1;
+      this.expandBounds(px - rr, py - rr, px + rr, py + rr);
     }
   }
 
   /** Estampa a lo largo de un segmento lineal a → b. */
   private stampLine(a: RasterDab, b: RasterDab): void {
+    if (this.useRibbon && this.o.color) {
+      // En modo cinta se pinta a alfa=1 en `st.buffer` para que los casquetes
+      // entre segmentos jamás se oscurezcan ni formen cuentas/cortes; la opacidad
+      // real se aplica una sola vez al componer `st.buffer` sobre la capa.
+      const box = fillLinearRibbon(this.bg, a, b, this.o.color, 1);
+      if (box) this.expandBounds(box.minX, box.minY, box.maxX, box.maxY);
+      return;
+    }
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const segLen = Math.hypot(dx, dy);
@@ -250,6 +278,11 @@ export class RasterStroke {
 
   /** Estampa a lo largo de una curva Bézier cuadrática (p0 → ctrl → p2), sin sobreimpulsos. */
   private stampQuad(p0: RasterDab, ctrl: RasterDab, p2: RasterDab): void {
+    if (this.useRibbon && this.o.color) {
+      const box = fillQuadraticRibbon(this.bg, p0, ctrl, p2, this.o.color, 1);
+      if (box) this.expandBounds(box.minX, box.minY, box.maxX, box.maxY);
+      return;
+    }
     const chord = Math.hypot(p2.x - p0.x, p2.y - p0.y);
     const polyLen = Math.hypot(ctrl.x - p0.x, ctrl.y - p0.y) + Math.hypot(p2.x - ctrl.x, p2.y - ctrl.y);
     if (polyLen < 1.5 || polyLen - chord < 0.08) {
@@ -323,7 +356,17 @@ export class RasterStroke {
    */
   add(p: RasterDab): void {
     if (!this.lastMid) {
-      this.stamp(p.x, p.y, p.r, 0, p.p ?? 1);
+      if (this.useRibbon && this.o.color) {
+        const r = Math.max(0.35, p.r);
+        this.bg.globalAlpha = 1;
+        this.bg.fillStyle = this.o.color;
+        this.bg.beginPath();
+        this.bg.arc(p.x, p.y, r, 0, Math.PI * 2);
+        this.bg.fill();
+        this.expandBounds(p.x - r, p.y - r, p.x + r, p.y + r);
+      } else {
+        this.stamp(p.x, p.y, p.r, 0, p.p ?? 1);
+      }
       this.lastMid = p;
       this.ctrl = null;
       this.acc = 0;
