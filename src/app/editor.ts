@@ -601,6 +601,13 @@ export class Editor {
 
     if (vp) {
       if (this.mode3d) {
+        if (!this.scene3dSettings.grid.enabled) {
+          this.scene3dSettings = {
+            ...this.scene3dSettings,
+            grid: { ...this.scene3dSettings.grid, enabled: true },
+          };
+          this.scene3dSettingsRevision++;
+        }
         vp.resize(this.inkLayer.width, this.inkLayer.height, this.dpr);
         vp.setActive(true);
         this.status(
@@ -608,6 +615,13 @@ export class Editor {
             "corchetes ajustan la profundidad · F encuadra",
         );
       } else {
+        if (this.scene3dSettings.grid.enabled) {
+          this.scene3dSettings = {
+            ...this.scene3dSettings,
+            grid: { ...this.scene3dSettings.grid, enabled: false },
+          };
+          this.scene3dSettingsRevision++;
+        }
         vp.setActive(false);
         this.status("El espacio sigue a la vista, compuesto sobre el lienzo");
       }

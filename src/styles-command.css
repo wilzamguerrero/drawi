@@ -146,7 +146,7 @@
   color: var(--accent);
   background: var(--accent-soft);
   padding: 4px 8px;
-  border-radius: 999px;
+  border-radius: 5px;
 }
 
 /* Barra iconográfica compacta de Selección + 4 modos de pincel */
@@ -378,7 +378,7 @@
   background: rgba(90, 159, 212, 0.2);
   border: 1px solid rgba(90, 159, 212, 0.45);
   padding: 3px 6px;
-  border-radius: 999px;
+  border-radius: 4px;
 }
 
 .cmd-card-toggle {
@@ -948,13 +948,14 @@
 }
 
 .cmd-choice {
-  max-width: 110px;
-  padding: 3px 8px;
+  max-width: 124px;
+  height: 24px;
+  padding: 0 9px;
   background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--line);
-  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
   color: var(--muted);
-  font: 600 10.5px/1.2 var(--font);
+  font: 600 10.5px/1 var(--font);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1374,6 +1375,22 @@ html.ui-ghost .rm-chip-dot:hover {
 
 html.ui-ghost .rm-chip-label {
   color: var(--adapt-fg) !important;
+  text-shadow: 0 0 2px var(--adapt-halo-strong);
+}
+
+html.ui-ghost .rm-chip-hud {
+  background: var(--adapt-surface-hover) !important;
+  border-color: var(--adapt-accent) !important;
+  box-shadow: none !important;
+}
+
+html.ui-ghost .rm-chip-hud-name {
+  color: var(--adapt-fg) !important;
+  text-shadow: 0 0 2px var(--adapt-halo-strong);
+}
+
+html.ui-ghost .rm-chip-hud-val {
+  color: var(--adapt-accent) !important;
   text-shadow: 0 0 2px var(--adapt-halo-strong);
 }
 

@@ -10,6 +10,7 @@
    ========================================================================= */
 
 .side-dock {
+  --inspector: 260px;
   position: fixed;
   left: 0;
   top: 50%;
@@ -21,7 +22,7 @@
      mete 28px dentro del panel (margin-left negativo), de los cuales 20px son
      padding izquierdo que desaparece tras el marco y solo asoman los iconos. Se
      descuentan solo 8px (~28-20) para que en reposo no asome el padding vacío. */
-  transform: translate(calc(-1 * var(--inspector, 306px) + 8px), -50%);
+  transform: translate(calc(-1 * var(--inspector, 260px) + 8px), -50%);
   transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
   /* El hueco alrededor no captura clics; cada pieza reactiva los suyos. */
   pointer-events: none;
@@ -863,6 +864,8 @@
 /* --------------------------------------------------------- barra inferior */
 .layers-footer {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 4px;
   padding-top: 8px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
@@ -871,9 +874,10 @@
 .layers-footer .btn {
   display: grid;
   place-items: center;
-  flex: 1 1 0;
+  flex: 0 0 26px;
+  width: 26px;
   height: 26px;
-  min-width: 0;
+  min-width: 26px;
   padding: 0;
   gap: 0;
   border-radius: 6px;

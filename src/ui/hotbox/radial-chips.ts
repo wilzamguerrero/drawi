@@ -1080,6 +1080,11 @@ class RadialChip {
       la forma del aro (ver DOUBLE_TAP_MS). */
   private lastMoveTapAt = 0;
   private dial: { fill: SVGPathElement; thumb: SVGPathElement } | null = null;
+  private dialNameEl: HTMLElement | null = null;
+  private dialValEl: HTMLElement | null = null;
+  private dialHudEl: HTMLElement | null = null;
+  private dialHudNameEl: HTMLElement | null = null;
+  private dialHudValEl: HTMLElement | null = null;
   private closing = false;
   /** En "modo limpio" (grupo bloqueado desde el hub): sin cierre por pulsación. */
   private locked = false;
@@ -1137,6 +1142,14 @@ class RadialChip {
     }
 
     this.label = el("div", { class: "rm-chip-label" });
+    if (node.kind === "dial") {
+      this.dialHudNameEl = el("span", { class: "rm-chip-hud-name", text: node.label });
+      this.dialHudValEl = el("span", { class: "rm-chip-hud-val", text: dialText(node, true) });
+      this.dialHudEl = el("div", { class: "rm-chip-hud", aria: { hidden: "true" } }, [
+        this.dialHudNameEl,
+        this.dialHudValEl,
+      ]);
+    }
     // Dos punticos de materia. Rotar y mover operan sobre todo el ARO (mismo
     // grupo+nivel). El cambio de forma (aro → tira horizontal → tira vertical → aro)
     // NO tiene botón propio: lo lleva un DOBLE TOQUE sobre MOVER, así el chip tiene un
@@ -1148,12 +1161,14 @@ class RadialChip {
     this.moveDot = el("button", { class: "rm-chip-dot rm-chip-move materia-blob", type: "button", title: "Mover · doble toque: forma", html: icon("grip") });
 
     // Nace oculto (materia-hidden): las partículas lo forman antes de que entre.
-    this.el = el("div", { class: "rm-chip materia-hidden" }, [
+    const kids: HTMLElement[] = [
       this.svg as unknown as HTMLElement,
       this.label,
       this.rotateDot,
       this.moveDot,
-    ]);
+    ];
+    if (this.dialHudEl) kids.push(this.dialHudEl);
+    this.el = el("div", { class: "rm-chip materia-hidden" }, kids);
 
     this.fillLabel();
     this.wireEvents();
@@ -1167,7 +1182,11 @@ class RadialChip {
     this.label.style.background = "";
     if (node.kind === "dial") {
       this.label.classList.add("rm-chip-value");
-      this.label.textContent = dialText(node, false);
+      this.dialNameEl = el("span", { class: "rm-chip-dname", text: shortLabel(node.label) });
+      this.dialValEl = el("span", { class: "rm-chip-dval", text: dialText(node, false) });
+      this.label.append(this.dialNameEl, this.dialValEl);
+      if (this.dialHudNameEl) this.dialHudNameEl.textContent = node.label;
+      if (this.dialHudValEl) this.dialHudValEl.textContent = dialText(node, true);
     } else if (node.accent && node.id.startsWith("swatch-")) {
       this.label.classList.add("rm-chip-swatch");
       this.label.style.background = node.accent;
@@ -1341,7 +1360,7 @@ class RadialChip {
         const t = dialTFromValue(node);
         this.dial.fill.setAttribute("d", t <= 0.002 ? "" : tilePathD({ ...spec, to: t }));
         this.dial.thumb.setAttribute("d", tileNeedleD(spec, t));
-        this.label.textContent = dialText(node, false);
+        this.syncDialText(node);
       }
     } else {
       const spec = {
@@ -1361,7 +1380,7 @@ class RadialChip {
         const aVal = this.a0 + t * (this.a1 - this.a0);
         this.dial.fill.setAttribute("d", t <= 0.002 ? "" : arcPathD({ ...spec, a1: aVal }));
         this.dial.thumb.setAttribute("d", needlePathD(this.r1, this.r1, this.r0, this.r1, aVal));
-        this.label.textContent = dialText(node, false);
+        this.syncDialText(node);
       }
     }
 
@@ -1479,23 +1498,34 @@ class RadialChip {
     this.el.classList.toggle("is-locked", locked);
   }
 
-/** Coloca la etiqueta (valor/icono) en el centro visual del trozo. En aro usa
+  private syncDialText(node: DialNode): void {
+    if (this.dialNameEl) this.dialNameEl.textContent = shortLabel(node.label);
+    if (this.dialValEl) this.dialValEl.textContent = dialText(node, false);
+    if (this.dialHudNameEl) this.dialHudNameEl.textContent = node.label;
+    if (this.dialHudValEl) this.dialHudValEl.textContent = dialText(node, true);
+  }
+
+  /** Coloca la etiqueta (valor/icono) en el centro visual del trozo. En aro usa
       coordenadas polares (el centro del SVG está en cx−r1, cy−r1); en tira el
       centro de la baldosa coincide con el origen local del SVG centrado. */
   private positionLabel(): void {
+    let lx: number;
+    let ly: number;
     if (this.mode === "strip") {
-      // El SVG de la tira ya está centrado en visualCenter(); la etiqueta va en el
-      // centro de la caja local. El largo va sobre el eje, así que la mitad que se
-      // suma a cada coordenada depende del eje (si no, en vertical la etiqueta
-      // quedaría fuera de la baldosa).
       const { w, h } = this.tileBox();
-      this.label.style.left = `${w / 2}px`;
-      this.label.style.top = `${h / 2}px`;
-      return;
+      lx = w / 2;
+      ly = h / 2;
+    } else {
+      const amid = (this.a0 + this.a1) / 2;
+      lx = this.r1 + Math.cos(amid) * this.mid;
+      ly = this.r1 + Math.sin(amid) * this.mid;
     }
-    const amid = (this.a0 + this.a1) / 2;
-    this.label.style.left = `${this.r1 + Math.cos(amid) * this.mid}px`;
-    this.label.style.top = `${this.r1 + Math.sin(amid) * this.mid}px`;
+    this.label.style.left = `${lx}px`;
+    this.label.style.top = `${ly}px`;
+    if (this.dialHudEl) {
+      this.dialHudEl.style.left = `${lx}px`;
+      this.dialHudEl.style.top = `${ly - 36}px`;
+    }
   }
 
   /** Punto medio del arco en coordenadas de viewport (para pegado y partículas). */

@@ -117,6 +117,66 @@
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
 }
 
+/* Dial: nombre corto arriba + valor numérico debajo, siempre legible en aro y tira. */
+.rm-chip-label.rm-chip-value {
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1;
+}
+
+.rm-chip-dname {
+  max-width: 54px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 8px/1 var(--font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+
+.rm-chip-dval {
+  font: 700 11.5px/1.05 var(--mono);
+  letter-spacing: 0.01em;
+}
+
+/* Píldora HUD flotante encima del chip al pasar el cursor o arrastrar el dial:
+   muestra el nombre completo del parámetro y el valor exacto con unidad. */
+.rm-chip-hud {
+  position: absolute;
+  transform: translate(-50%, -100%) scale(0.94);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: rgba(22, 22, 25, 0.94);
+  border: 1px solid rgba(90, 159, 212, 0.55);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  opacity: 0;
+  z-index: 6;
+  transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rm-chip:hover .rm-chip-hud,
+.rm-chip.is-active .rm-chip-hud {
+  opacity: 1;
+  transform: translate(-50%, -100%) scale(1);
+}
+
+.rm-chip-hud-name {
+  font: 600 10.5px/1 var(--font);
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.rm-chip-hud-val {
+  font: 700 11px/1 var(--mono);
+  color: #8cc9ff;
+}
+
 .rm-chip-label.rm-chip-icon svg,
 .rm-chip-label.rm-chip-icon {
   width: 26px;
