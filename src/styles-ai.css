@@ -710,3 +710,20 @@
   font-size: 11px;
   color: #fca5a5;
 }
+
+/* Responsive móvil para el lanzador y panel de IA (no choca con la barra 3D) */
+@media (max-width: 680px) {
+  .ai-launcher {
+    right: 12px;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
+  .ai-panel {
+    width: calc(100vw - 20px);
+    left: 10px !important;
+    right: 10px !important;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important;
+    top: auto !important;
+    height: min(68vh, 470px);
+    max-height: calc(100vh - 120px);
+  }
+}

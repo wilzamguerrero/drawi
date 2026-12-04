@@ -48,6 +48,8 @@ import {
 import {
   DEFAULT_CAMERA_3D,
   forwardOf,
+  orbit,
+  pan,
   projectPoint,
   rightOf,
   upOf,
@@ -448,6 +450,8 @@ export interface Viewport3DHost {
   setOrigin?(patch: Partial<import("../scene3d/tools3d").Origin3DSettings>): void;
   /** Borra el objeto seleccionado (Supr desde el visor). */
   deleteObject(): void;
+  /** Deshacer rápido (p. ej. tap con 2 dedos en pantalla táctil). */
+  undo?(): void;
   /** Avisa al editor de algo que el usuario debe leer. */
   status(message: string): void;
   /** Avisa de que el estado cambio (para refrescar la interfaz). */
@@ -564,6 +568,19 @@ export class Viewport3D {
   /** Barra flotante compacta e iconográfica de plano de dibujo, Origen 3D y rejilla. */
   private readonly planeBar: HTMLElement;
   private toolBtns = new Map<import("../scene3d/tools3d").Tool3D, HTMLButtonElement>();
+  private touchOrbitBtn!: HTMLButtonElement;
+  private touchOrbitMode = false;
+  /** Estado multi-touch táctil (2 dedos: pan + pinch zoom; 3 dedos: orbitar 360°; tap 2 dedos: deshacer). */
+  private activeTouches = new Map<number, { x: number; y: number }>();
+  private multiTouch: {
+    count: number;
+    cx: number;
+    cy: number;
+    dist: number;
+    startTime: number;
+    maxMove: number;
+    didTransform: boolean;
+  } | null = null;
   private planeBtns = new Map<import("../scene3d/drawplane").DrawPlaneKind, HTMLButtonElement>();
   private surfaceBtn!: HTMLButtonElement;
   private axisGroup!: HTMLElement;
@@ -587,6 +604,7 @@ export class Viewport3D {
 
     this.canvas = document.createElement("canvas");
     this.canvas.className = "layer layer-3d";
+    this.canvas.style.touchAction = "none";
     host.appendChild(this.canvas);
 
     const g = this.buildDepthGuide();
@@ -721,6 +739,7 @@ export class Viewport3D {
       b.title = qt.title;
       b.addEventListener("pointerdown", (e) => {
         stop(e);
+        this.touchOrbitMode = false;
         this.api.setTool3D?.(qt.id);
         this.dirty = true;
         this.syncPlaneBar();
@@ -728,6 +747,24 @@ export class Viewport3D {
       this.toolBtns.set(qt.id, b);
       bar.appendChild(b);
     }
+
+    // Modo Cámara táctil con 1 dedo (orbitar 360° cómodamente en móvil/tablet)
+    this.touchOrbitBtn = document.createElement("button");
+    this.touchOrbitBtn.type = "button";
+    this.touchOrbitBtn.className = "v3d-pbtn v3d-pico";
+    this.touchOrbitBtn.innerHTML = icon("rotate");
+    this.touchOrbitBtn.title = "Cámara táctil (1 dedo: orbitar · 2 dedos: pan/zoom · 3 dedos: orbitar)";
+    this.touchOrbitBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      this.touchOrbitMode = !this.touchOrbitMode;
+      this.api.status(
+        this.touchOrbitMode
+          ? "Cámara 3D: 1 dedo orbita · 2 dedos zoom/pan"
+          : "Dibujo 3D activo (2 dedos zoom/pan · 3 dedos orbitan)",
+      );
+      this.syncPlaneBar();
+    });
+    bar.appendChild(this.touchOrbitBtn);
 
     const sep0 = document.createElement("span");
     sep0.className = "v3d-psep";
@@ -1047,8 +1084,9 @@ export class Viewport3D {
     this.planeBar.style.display = "flex";
     const s = this.api.settings();
     for (const [id, btn] of this.toolBtns) {
-      btn.classList.toggle("is-active", s.tool === id);
+      btn.classList.toggle("is-active", !this.touchOrbitMode && s.tool === id);
     }
+    this.touchOrbitBtn?.classList.toggle("is-active", this.touchOrbitMode);
     const isSurface = s.placement.mode === "surface";
     for (const [id, btn] of this.planeBtns) {
       btn.classList.toggle("is-active", !isSurface && s.drawPlane === id);
@@ -1379,6 +1417,8 @@ export class Viewport3D {
       this.gizmoBar.style.display = "none";
       this.planeBar.style.display = "none";
       this.navKeys.clear();
+      this.activeTouches.clear();
+      this.multiTouch = null;
       this.hideDepthGuide();
     }
   }
@@ -1861,7 +1901,65 @@ export class Viewport3D {
     };
   }
 
+  private computeTouchMetrics(): { cx: number; cy: number; dist: number; count: number } {
+    const pts = [...this.activeTouches.values()];
+    const count = pts.length;
+    if (count === 0) return { cx: 0, cy: 0, dist: 0, count: 0 };
+    let sx = 0;
+    let sy = 0;
+    for (const p of pts) {
+      sx += p.x;
+      sy += p.y;
+    }
+    const cx = sx / count;
+    const cy = sy / count;
+    const dist =
+      count >= 2 ? Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y) : 0;
+    return { cx, cy, dist, count };
+  }
+
   private onDown(e: PointerEvent): void {
+    const r = this.rect();
+    const lx = e.clientX - r.left;
+    const ly = e.clientY - r.top;
+
+    // Gestión multi-touch profesional para pantallas táctiles (móvil / tablet):
+    //  - 2 dedos: Pan + Pinch-Zoom simultáneos (tap rápido = Deshacer)
+    //  - 3 dedos: Orbitar 360° libre sin salir de la herramienta de pincel
+    if (e.pointerType === "touch") {
+      this.activeTouches.set(e.pointerId, { x: lx, y: ly });
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {}
+
+      if (this.activeTouches.size >= 2) {
+        e.preventDefault();
+        // Cancelar cualquier trazo accidental del 1er dedo al apoyar el 2º/3º
+        if (this.gesture) this.cancelGesture();
+        if (this.controls.navigating) this.controls.end();
+        this.hideDepthGuide();
+        const m = this.computeTouchMetrics();
+        this.multiTouch = {
+          count: m.count,
+          cx: m.cx,
+          cy: m.cy,
+          dist: m.dist,
+          startTime: performance.now(),
+          maxMove: 0,
+          didTransform: false,
+        };
+        return;
+      }
+
+      // 1 dedo en modo Cámara táctil: orbita 360° directamente
+      if (this.touchOrbitMode) {
+        e.preventDefault();
+        this.controls.begin(1, { shift: false, alt: false, space: false, pen: false }, lx, ly);
+        this.refreshState();
+        return;
+      }
+    }
+
     // Con un gesto ya en marcha, un segundo puntero no empieza otro. Importa sobre
     // todo con el boton lateral del lapiz: pulsarlo a mitad de un trazo llamaba al
     // borrador, y ese `history.begin()` pisaba la instantanea que el gesto tenia
@@ -1869,9 +1967,8 @@ export class Viewport3D {
     if (this.gesture) return;
 
     this.canvas.setPointerCapture(e.pointerId);
-    const r = this.rect();
 
-    if (this.controls.begin(e.button, this.mods(e), e.clientX - r.left, e.clientY - r.top)) {
+    if (this.controls.begin(e.button, this.mods(e), lx, ly)) {
       e.preventDefault();
       this.refreshState();
       return;
@@ -1915,11 +2012,66 @@ export class Viewport3D {
   }
 
   private onMove(e: PointerEvent): void {
+    const r = this.rect();
+    const lx = e.clientX - r.left;
+    const ly = e.clientY - r.top;
+
+    if (e.pointerType === "touch" && this.activeTouches.has(e.pointerId)) {
+      this.activeTouches.set(e.pointerId, { x: lx, y: ly });
+      if (this.multiTouch && this.activeTouches.size >= 2) {
+        e.preventDefault();
+        const m = this.computeTouchMetrics();
+        if (m.count !== this.multiTouch.count) {
+          // Cambio limpio entre 2 y 3 dedos sin saltos
+          this.multiTouch.count = m.count;
+          this.multiTouch.cx = m.cx;
+          this.multiTouch.cy = m.cy;
+          this.multiTouch.dist = m.dist;
+          return;
+        }
+        const dx = m.cx - this.multiTouch.cx;
+        const dy = m.cy - this.multiTouch.cy;
+        const dDist = m.dist - this.multiTouch.dist;
+        this.multiTouch.maxMove = Math.max(
+          this.multiTouch.maxMove,
+          Math.hypot(dx, dy),
+          Math.abs(dDist),
+        );
+
+        const vpH = Math.max(1, r.height);
+        if (m.count >= 3) {
+          // 3 dedos: Orbitar 360° suave alrededor del objetivo
+          orbit(this.camera, -dx * 0.0075, -dy * 0.0075);
+          this.multiTouch.didTransform = true;
+        } else {
+          // 2 dedos: Pan + Pinch-Zoom simultáneos
+          if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
+            pan(this.camera, dx, dy, vpH);
+            this.multiTouch.didTransform = true;
+          }
+          if (this.multiTouch.dist > 12 && m.dist > 12) {
+            const rawFactor = m.dist / this.multiTouch.dist;
+            if (Math.abs(rawFactor - 1) > 0.002) {
+              const ndcX = (m.cx / Math.max(1, r.width)) * 2 - 1;
+              const ndcY = -((m.cy / vpH) * 2 - 1);
+              const aspect = Math.max(1, r.width) / vpH;
+              this.controls.zoomAt(clampZoomFactor(rawFactor), ndcX, ndcY, aspect);
+              this.multiTouch.didTransform = true;
+            }
+          }
+        }
+        this.multiTouch.cx = m.cx;
+        this.multiTouch.cy = m.cy;
+        this.multiTouch.dist = m.dist;
+        this.dirty = true;
+        return;
+      }
+    }
+
     this.lastHoverClient = { x: e.clientX, y: e.clientY };
     if (this.controls.navigating) {
       this.hideDepthGuide();
-      const r = this.rect();
-      this.controls.move(e.clientX - r.left, e.clientY - r.top, this.mods(e));
+      this.controls.move(lx, ly, this.mods(e));
       this.dirty = true;
       return;
     }
@@ -1964,6 +2116,23 @@ export class Viewport3D {
   private onUp(e: PointerEvent): void {
     if (this.canvas.hasPointerCapture(e.pointerId)) {
       this.canvas.releasePointerCapture(e.pointerId);
+    }
+    if (e.pointerType === "touch") {
+      this.activeTouches.delete(e.pointerId);
+      if (this.multiTouch) {
+        if (this.activeTouches.size < 2) {
+          const mt = this.multiTouch;
+          const elapsed = performance.now() - mt.startTime;
+          // Tap rápido con 2 dedos (sin arrastrar) → Deshacer
+          if (mt.count === 2 && !mt.didTransform && mt.maxMove < 14 && elapsed < 260) {
+            this.api.undo?.();
+          }
+          this.multiTouch = null;
+          this.saveCamera();
+          this.refreshState();
+        }
+        return;
+      }
     }
     if (this.controls.navigating) {
       this.controls.end();
@@ -2694,6 +2863,13 @@ export class Viewport3D {
     // Sin eje agarrado: picking. El objeto cuya esfera envolvente corta el rayo
     // mas cerca de la camara.
     const hit = this.pickObject(ray);
+    if (!hit && e.pointerType === "touch") {
+      // En pantalla táctil, arrastrar con 1 dedo en el vacío orbita la cámara 360°
+      const r = this.rect();
+      this.controls.begin(1, { shift: false, alt: false, space: false, pen: false }, e.clientX - r.left, e.clientY - r.top);
+      this.refreshState();
+      return;
+    }
     this.api.selectObject(hit);
     this.dirty = true;
     this.refreshState();

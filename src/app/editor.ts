@@ -570,6 +570,7 @@ export class Editor {
         setSnapSource: (src) => this.setSpaceSnap({ source: src }),
         setOrigin: (patch) => this.setSpaceOrigin(patch),
         deleteObject: () => this.deleteSelectedObject(),
+        undo: () => this.undo(),
         status: (m) => this.status(m),
         changed: () => {
           this.events.emit("dirty", undefined);

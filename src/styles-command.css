@@ -16,6 +16,8 @@
   padding: 20px 34px 64px;
   overflow-y: auto;
   overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   overscroll-behavior: contain;
   scrollbar-width: none;
   background: rgba(7, 8, 12, 0.72);
@@ -1408,4 +1410,69 @@ html.ui-ghost .help-dialog {
   box-shadow: none !important;
   color: var(--adapt-fg) !important;
   text-shadow: 0 0 2px var(--adapt-halo-strong);
+}
+
+/* ==========================================================================
+   Responsive táctil (móvil y tablet) para el Super Panel
+   ========================================================================== */
+.cmd-card,
+.cmd-row {
+  touch-action: pan-y;
+}
+
+.cmd-overlay input[type="range"] {
+  touch-action: pan-x;
+}
+
+@media (max-width: 960px), (pointer: coarse) {
+  .cmd-overlay {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+  .cmd-topbar-inner {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .cmd-input {
+    font-size: 16px; /* evita auto-zoom en iOS al enfocar */
+    min-width: 120px;
+  }
+  .cmd-quick-tools {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .cmd-quick-tools::-webkit-scrollbar {
+    display: none;
+  }
+  .cmd-qbtn {
+    width: 34px;
+    height: 34px;
+  }
+  .cmd-qpill {
+    height: 32px;
+    padding: 0 10px;
+    flex: 0 0 auto;
+  }
+  .cmd-close-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .cmd-row {
+    min-height: 40px;
+  }
+  .cmd-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .cmd-grid,
+  .cmd-masonry {
+    grid-template-columns: 1fr !important;
+    columns: 1 !important;
+  }
+  .cmd-card-inner {
+    padding: 12px 14px;
+  }
 }
