@@ -4,6 +4,8 @@ import { DEFAULT_PALETTES, rgbToHex, type Palette } from "../core/color";
 import { globalRng, Rng, uid } from "../core/rng";
 import type { Vec2 } from "../core/vec2";
 import { PointerInput, type GestureState, type InputSample } from "../input/pointer";
+import { DelegatedInkController } from "../input/delegated-ink";
+import { KinematicPredictor, type PredictedTipPoint } from "../stroke/predictor";
 import { DEFAULT_SHAPE, randomShape, type ShapeDef } from "../physics/shapes";
 import { createBody, setBodyStatic, syncTransform, type WorldSettings } from "../physics/world";
 import type { Body } from "../physics/world";
@@ -334,6 +336,16 @@ export class Editor {
   private aquaSizeBrush = 40;
 
   private pointer: PointerInput;
+  readonly delegatedInk: DelegatedInkController;
+  private predictor = new KinematicPredictor();
+  /** Predictor cinemático propio (sin usar `getPredictedEvents` del navegador). */
+  customPredictionEnabled = true;
+  private rasterPredictedTip: {
+    anchor: PredictedTipPoint;
+    points: PredictedTipPoint[];
+    color: string;
+    opacity: number;
+  } | null = null;
   private tools: Record<ToolId, Tool>;
   private toolId: ToolId = DEFAULT_TOOL;
   private tempTool: ToolId | null = null;
@@ -410,9 +422,10 @@ export class Editor {
     for (const spec of TOOLS) tools[spec.id] = spec.create();
     this.tools = tools;
 
+    this.delegatedInk = new DelegatedInkController(host);
     this.pointer = new PointerInput(host, {
-      onStart: (s) => this.onStart(s),
-      onMove: (samples, predicted) => this.onMove(samples, predicted),
+      onStart: (s, ev) => this.onStart(s, ev),
+      onMove: (samples, predicted, ev) => this.onMove(samples, predicted, ev),
       onEnd: (s) => this.onEnd(s),
       onCancel: () => this.onCancel(),
       onHover: (s) => this.onHover(s),
@@ -1292,6 +1305,8 @@ export class Editor {
       scatterCount: Math.max(1, Math.round(this.brush.rasterScatterCount)),
       seed: (Math.random() * 0xffffffff) >>> 0,
     });
+    this.predictor.reset();
+    this.rasterPredictedTip = null;
     this.rasterLive = {
       layerId: layer.id,
       canvas,
@@ -1313,6 +1328,26 @@ export class Editor {
     const s = (sx + sy) / 2;
     for (const p of points) {
       live.stroke.add({ x: (p.x - rect.x) * sx, y: (p.y - rect.y) * sy, r: Math.max(0.5, p.r * s), p: p.p });
+      if (this.customPredictionEnabled && !live.erase) {
+        this.predictor.push(p.x, p.y, p.r, p.t);
+      }
+    }
+    if (this.customPredictionEnabled && !live.erase) {
+      const last = points[points.length - 1];
+      const pred = this.predictor.predict(this.camera.zoom, 4);
+      this.rasterPredictedTip =
+        pred.length > 0
+          ? {
+              anchor: { x: last.x, y: last.y, r: last.r },
+              points: pred,
+              color: this.color,
+              opacity: live.opacity,
+            }
+          : null;
+      this.wetLayer.invalidate();
+    } else if (this.rasterPredictedTip) {
+      this.rasterPredictedTip = null;
+      this.wetLayer.invalidate();
     }
     // La recomposición incremental se difiere al fotograma rAF (una vez por frame
     // en lugar de por cada evento pointermove), manteniendo el estampado al día.
@@ -1323,6 +1358,11 @@ export class Editor {
   rasterStrokeEnd(): void {
     const live = this.rasterLive;
     this.rasterLive = null;
+    this.predictor.reset();
+    if (this.rasterPredictedTip) {
+      this.rasterPredictedTip = null;
+      this.wetLayer.invalidate();
+    }
     if (!live) return;
     live.stroke.finish();
     this.composeRasterLive(live);
@@ -1334,6 +1374,11 @@ export class Editor {
   rasterStrokeCancel(): void {
     const live = this.rasterLive;
     this.rasterLive = null;
+    this.predictor.reset();
+    if (this.rasterPredictedTip) {
+      this.rasterPredictedTip = null;
+      this.wetLayer.invalidate();
+    }
     if (!live) return;
     const g = live.canvas.getContext("2d");
     if (g) {
@@ -2394,6 +2439,8 @@ export class Editor {
       stringLength: this.brush.stringLength,
       rasterSpacing: this.brush.rasterSpacing,
       prediction: this.pointer.config.prediction,
+      customPrediction: this.customPredictionEnabled,
+      delegatedInk: this.delegatedInk.enabled,
     };
   }
 
@@ -2432,6 +2479,16 @@ export class Editor {
     if (patch.prediction !== undefined) {
       this.pointer.config.prediction = patch.prediction;
     }
+    if (patch.customPrediction !== undefined) {
+      this.customPredictionEnabled = patch.customPrediction;
+      if (!patch.customPrediction && this.rasterPredictedTip) {
+        this.rasterPredictedTip = null;
+        this.wetLayer.invalidate();
+      }
+    }
+    if (patch.delegatedInk !== undefined) {
+      this.delegatedInk.enabled = patch.delegatedInk;
+    }
   }
 
   restoreAbOriginals(): void {
@@ -2444,6 +2501,8 @@ export class Editor {
       rasterSpacing: orig.rasterSpacing,
     });
     this.pointer.config.prediction = orig.prediction;
+    this.customPredictionEnabled = orig.customPrediction;
+    this.delegatedInk.enabled = orig.delegatedInk;
   }
 
   getStrokeEngineContext(): StrokeEngineContext {
@@ -2478,6 +2537,7 @@ export class Editor {
         : "pointermove";
     return {
       inkEngine: `Canvas 2D (${desync ? "desynchronized" : "sincronizado"} · ${inputMode})`,
+      delegatedInkStatus: this.delegatedInk.statusText,
       matterEngine,
       aquaEngine,
       webgpuStatus: "no disponible (motor WebGPU no implementado en este proyecto)",
@@ -2837,10 +2897,19 @@ export class Editor {
     return this.camera.worldToScreen(w);
   }
 
-  private onStart(s: InputSample): void {
+  private updateDelegatedInk(ev: PointerEvent | undefined, pressure: number): void {
+    if (!ev || this.toolId !== "brush") return;
+    if (this.brush.mode === "erase" || this.brush.invertErase) return;
+    const p = pressure >= 0 ? Math.max(this.brush.minRatio, pressure) : 0.7;
+    const diamCss = Math.max(1.5, this.brush.size * p * this.camera.zoom);
+    this.delegatedInk.update(ev, this.color, diamCss);
+  }
+
+  private onStart(s: InputSample, ev?: PointerEvent): void {
     const t0 = this.strokeDiag.enabled
       ? this.strokeDiag.onStrokeStart(s, this.camera.width, this.camera.height)
       : 0;
+    this.updateDelegatedInk(ev, s.pressure);
     this.trackPen(s);
     this.cursor = { x: s.x, y: s.y };
     this.activeTool.onDown(this.ctx(), s);
@@ -2850,14 +2919,26 @@ export class Editor {
     }
   }
 
-  private onMove(samples: InputSample[], predicted: InputSample[]): void {
+  private onMove(samples: InputSample[], predicted: InputSample[], ev?: PointerEvent): void {
     const t0 = this.strokeDiag.enabled
       ? this.strokeDiag.onStrokeMoveStart(samples, predicted)
       : 0;
     const last = samples[samples.length - 1];
+    this.updateDelegatedInk(ev, last.pressure);
     this.trackPen(last);
     this.cursor = { x: last.x, y: last.y };
-    this.activeTool.onMove(this.ctx(), samples, predicted);
+    // Si usamos `pointerrawupdate` (que no trae `getPredictedEvents`) y el
+    // predictor propio está activo, generamos un punto predicho limpio para tinta vectorial.
+    let effectivePredicted = predicted;
+    if (
+      effectivePredicted.length === 0 &&
+      this.customPredictionEnabled &&
+      this.toolId === "brush" &&
+      !this.rasterBrushActive
+    ) {
+      effectivePredicted = [last];
+    }
+    this.activeTool.onMove(this.ctx(), samples, effectivePredicted);
     this.overlayLayer.invalidate();
     if (t0 > 0) {
       this.strokeDiag.onStrokeProcessed(t0, last.t, this.currentInkTipScreen());
@@ -3328,12 +3409,11 @@ export class Editor {
       renderedWork = true;
       // El trazo húmedo se compone dentro de la capa activa (compositor), así
       // respeta su opacidad/fusión/máscara/alfa. EXCEPTO cuando pinta sobre la
-      // materia (toggle "Hacer materia" del pincel): las capas de materia no se
-      // componen, así que la vista previa se pinta aquí, en la capa húmeda, que
-      // va ENCIMA del plano de materia y permite ver el trazo mientras se
-      // dibuja antes de convertirse en cuerpos.
+      // materia (toggle "Hacer materia" del pincel) o cuando dibuja la punta
+      // predicha temporal del pincel ráster (no consolidada).
       const w = this.wet;
       if (w && this.wetIsOverlay) this.paintWetOverlay(w);
+      else if (this.rasterPredictedTip) this.paintRasterPredictedTip();
       else this.wetLayer.clear();
       this.wetLayer.dirty = false;
     }
@@ -3371,6 +3451,34 @@ export class Editor {
     const ctx = this.wetLayer.ctx;
     this.camera.applyTo(ctx, this.wetLayer.dpr);
     this.compositor.paintFloatingStroke(ctx, w);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  /**
+   * Pinta la punta predicha temporal del pincel ráster sobre `wetLayer` (nunca
+   * se consolida en el bitmap de la capa, así que jamás duplica ni mancha).
+   */
+  private paintRasterPredictedTip(): void {
+    this.wetLayer.clear();
+    const tip = this.rasterPredictedTip;
+    if (!tip || tip.points.length === 0) return;
+    const ctx = this.wetLayer.ctx;
+    ctx.save();
+    this.camera.applyTo(ctx, this.wetLayer.dpr);
+    ctx.globalAlpha = tip.opacity;
+    ctx.strokeStyle = tip.color;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    let prev = tip.anchor;
+    for (const p of tip.points) {
+      ctx.beginPath();
+      ctx.lineWidth = Math.max(0.5, (prev.r + p.r));
+      ctx.moveTo(prev.x, prev.y);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      prev = p;
+    }
+    ctx.restore();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 

@@ -352,6 +352,7 @@ export class Diagnostics {
     section("Motor, lienzo y capas");
     line("Pincel activo", c.brushPipeline);
     line("Tinta / Ráster", c.inkEngine);
+    line("Ink SO (DirectComp)", c.delegatedInkStatus);
     line("Materia / Acuarela", `${c.matterEngine} · ${c.aquaEngine}`);
     line("WebGPU", c.webgpuStatus);
     line("Timer GPU", c.gpuTimerStatus);
@@ -543,7 +544,25 @@ export class Diagnostics {
     abBox.appendChild(
       el("div", { class: "diag-ctrl-row" }, [
         btn(
-          s.prediction ? "Predicción: ON" : "Predicción: OFF",
+          s.delegatedInk ? "Ink SO: ON" : "Ink SO: OFF",
+          () => {
+            this.host.applyAbSettings({ delegatedInk: !s.delegatedInk });
+            this.controlsDirty = true;
+            this.refreshPerf();
+          },
+          s.delegatedInk ? "diag-btn is-on" : "diag-btn",
+        ),
+        btn(
+          s.customPrediction ? "Predictor propio: ON" : "Predictor propio: OFF",
+          () => {
+            this.host.applyAbSettings({ customPrediction: !s.customPrediction });
+            this.controlsDirty = true;
+            this.refreshPerf();
+          },
+          s.customPrediction ? "diag-btn is-on" : "diag-btn",
+        ),
+        btn(
+          s.prediction ? "Pred. navegador: ON" : "Pred. navegador: OFF",
           () => {
             this.host.applyAbSettings({ prediction: !s.prediction });
             this.controlsDirty = true;
@@ -551,6 +570,11 @@ export class Diagnostics {
           },
           s.prediction ? "diag-btn is-on" : "diag-btn",
         ),
+      ]),
+    );
+
+    abBox.appendChild(
+      el("div", { class: "diag-ctrl-row" }, [
         el("label", { class: "diag-slider-lbl" }, [
           `Espaciado ráster ${Math.round(s.rasterSpacing * 100)}%`,
           spacingRange,
@@ -955,7 +979,13 @@ function describeSettingDiffs(orig: AbSettingsSnapshot, cur: AbSettingsSnapshot)
     diffs.push(`espaciado=${Math.round(cur.rasterSpacing * 100)}%`);
   }
   if (orig.prediction !== cur.prediction) {
-    diffs.push(`predicción=${cur.prediction ? "ON" : "OFF"}`);
+    diffs.push(`pred-nav=${cur.prediction ? "ON" : "OFF"}`);
+  }
+  if (orig.customPrediction !== cur.customPrediction) {
+    diffs.push(`pred-propio=${cur.customPrediction ? "ON" : "OFF"}`);
+  }
+  if (orig.delegatedInk !== cur.delegatedInk) {
+    diffs.push(`ink-SO=${cur.delegatedInk ? "ON" : "OFF"}`);
   }
   return diffs;
 }

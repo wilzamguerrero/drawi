@@ -74,10 +74,13 @@ export interface AbSettingsSnapshot {
   stringLength: number;
   rasterSpacing: number;
   prediction: boolean;
+  customPrediction: boolean;
+  delegatedInk: boolean;
 }
 
 export interface StrokeEngineContext {
   inkEngine: string;
+  delegatedInkStatus: string;
   matterEngine: string;
   aquaEngine: string;
   webgpuStatus: string;
