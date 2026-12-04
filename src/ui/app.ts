@@ -289,8 +289,8 @@ export class App {
         this.help.toggle();
         return;
       }
-      // Q: el hotbox donde este el cursor. Es el atajo de teclado del pie menu.
-      if (e.key === "q" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Q: el hotbox donde este el cursor (en modo 3D, Q baja la cámara).
+      if (e.key === "q" && !e.ctrlKey && !e.metaKey && !e.altKey && !this.editor.state.mode3d) {
         e.preventDefault();
         const p = this.lastPointer;
         this.hotbox.show(p.x || window.innerWidth / 2, p.y || window.innerHeight / 2);

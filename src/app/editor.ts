@@ -2005,6 +2005,22 @@ export class Editor {
     this.status("Nueva capa de materia creada");
   }
 
+  /** Crea una nueva capa de Espacio 3D para separar trazos y objetos 3D. */
+  addScene3DLayer(): void {
+    if (!this.scene3dAvailable) {
+      this.status("El espacio 3D necesita WebGL2");
+      return;
+    }
+    this.layerEdit("Nueva capa 3D", () => {
+      const l = this.doc.addScene3DLayer();
+      this.doc.setActiveLayer(l.id);
+    });
+    this.selectObject3D(null);
+    this.setScene3D({ tool: "brush" });
+    if (!this.mode3d) this.setMode3D(true);
+    this.status("Nueva capa 3D creada");
+  }
+
   removeLayer(id: string): void {
     this.layerEdit("Borrar capa", () => this.doc.removeLayer(id));
   }

@@ -709,8 +709,8 @@ export class Viewport3D {
       ico: string;
       title: string;
     }> = [
-      { id: "brush", ico: "pen", title: "Pincel 3D — dibujar trazos en el espacio" },
-      { id: "smooth", ico: "brush", title: "Suavizar trazos 3D" },
+      { id: "brush", ico: "brush", title: "Pincel 3D — dibujar trazos en el espacio" },
+      { id: "smooth", ico: "sliders", title: "Suavizar trazos 3D" },
       { id: "object", ico: "select", title: "Objetos 3D — seleccionar y transformar con Gizmo" },
     ];
     for (const qt of quickTools) {
@@ -918,6 +918,8 @@ export class Viewport3D {
     this.depthSlider.value = "0";
     this.depthSlider.title = "Acercar/alejar plano (o desplazamiento adentro/afuera sobre superficie)";
     this.depthSlider.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.depthSlider.addEventListener("change", () => this.depthSlider.blur());
+    this.depthSlider.addEventListener("pointerup", () => this.depthSlider.blur());
     this.depthSlider.addEventListener("input", () => {
       const val = Number(this.depthSlider.value);
       if (this.api.settings().placement.mode === "surface") {
@@ -1774,16 +1776,28 @@ export class Viewport3D {
     // editor 2D tambien lo mira, asi que se corta la propagacion solo mientras
     // el visor esta activo.
     const NAV_CODES = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
+    const isTextEditable = (target: HTMLElement | null): boolean => {
+      if (!target) return false;
+      if (target.isContentEditable || target.tagName === "TEXTAREA") return true;
+      if (target.tagName === "INPUT") {
+        const type = (target as HTMLInputElement).type.toLowerCase();
+        // Sliders (range), checkboxes y botones nunca deben bloquear WASD/QE
+        return !["range", "checkbox", "radio", "button", "color"].includes(type);
+      }
+      return false;
+    };
     const keyDown = (e: KeyboardEvent): void => {
       if (!this.live) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (isTextEditable(target)) return;
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey && NAV_CODES.has(e.code)) {
         this.navKeys.add(e.code);
         if (this.lastNavTime === 0) this.lastNavTime = performance.now();
+        this.dirty = true;
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         return;
       }
       if (e.code === "Space") {
@@ -1820,10 +1834,16 @@ export class Viewport3D {
         }
       }
     };
+    const onBlur = (): void => {
+      this.navKeys.clear();
+      this.space = false;
+    };
     window.addEventListener("keydown", keyDown, true);
     window.addEventListener("keyup", keyUp, true);
+    window.addEventListener("blur", onBlur);
     this.disposers.push(() => window.removeEventListener("keydown", keyDown, true));
     this.disposers.push(() => window.removeEventListener("keyup", keyUp, true));
+    this.disposers.push(() => window.removeEventListener("blur", onBlur));
 
     void host;
   }

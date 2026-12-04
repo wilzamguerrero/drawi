@@ -186,12 +186,63 @@ export class LayersPanel {
     const ed = this.editor;
     const clip = button({ iconName: "clip", title: "Recortar a la capa inferior (Ctrl+G)", onClick: () => this.editActive((id) => ed.setLayer(id, { clip: !this.active()?.clip })) });
     const mask = button({ iconName: "mask", title: "Añadir máscara", onClick: () => this.editActive((id) => ed.toggleLayerMask(id)) });
-    const group = button({ iconName: "folder", title: "Nuevo grupo (Ctrl+Shift+G)", onClick: () => ed.addGroup() });
-    const add = button({ iconName: "plus", title: "Nueva capa (Ctrl+Shift+N)", onClick: () => ed.addLayer() });
-    const matter = button({ iconName: "matter", title: "Nueva capa de materia", onClick: () => ed.addMatterLayer() });
-    const aqua = button({ iconName: "droplet", title: "Nueva capa de acuarela", onClick: () => ed.addAquaLayer() });
+
+    // Menú unificado de creación de cualquier tipo de capa desde el botón `+`
+    // Se monta en `document.body` con posición fija para que nunca se corte por el overflow del panel.
+    const addMenu = el("div", { class: "layers-add-menu" });
+    addMenu.style.display = "none";
+    document.body.appendChild(addMenu);
+    const closeAddMenu = (): void => {
+      addMenu.style.display = "none";
+    };
+    const addMenuOption = (ico: string, label: string, action: () => void): void => {
+      const item = el("button", { class: "layers-add-item", type: "button" }, [
+        el("span", { class: "layers-add-ico", html: icon(ico) }),
+        el("span", { class: "layers-add-lbl", text: label }),
+      ]);
+      item.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeAddMenu();
+        action();
+      });
+      addMenu.appendChild(item);
+    };
+    addMenuOption("layers", "Capa 2D", () => ed.addLayer());
+    addMenuOption("cube", "Capa 3D", () => ed.addScene3DLayer());
+    addMenuOption("droplet", "Acuarela", () => ed.addAquaLayer());
+    addMenuOption("matter", "Materia", () => ed.addMatterLayer());
+    addMenuOption("folder", "Grupo", () => ed.addGroup());
+
+    const add = button({
+      iconName: "plus",
+      title: "Crear nueva capa",
+      onClick: () => {
+        const open = addMenu.style.display !== "none";
+        if (open) {
+          closeAddMenu();
+          return;
+        }
+        const r = add.el.getBoundingClientRect();
+        addMenu.style.display = "flex";
+        addMenu.style.transform = "none";
+        const mw = addMenu.getBoundingClientRect().width || 136;
+        const left = Math.max(14, Math.min(window.innerWidth - mw - 14, r.left + r.width / 2 - mw / 2));
+        addMenu.style.left = `${Math.round(left)}px`;
+        addMenu.style.bottom = `${Math.round(window.innerHeight - r.top + 8)}px`;
+      },
+    });
+    window.addEventListener("pointerdown", (e) => {
+      if (
+        addMenu.style.display !== "none" &&
+        !addMenu.contains(e.target as Node) &&
+        !add.el.contains(e.target as Node)
+      ) {
+        closeAddMenu();
+      }
+    });
+
     const del = button({ iconName: "trash", variant: "danger", title: "Borrar capa (Supr)", onClick: () => this.deleteActive() });
-    return el("div", { class: "layers-footer" }, [clip.el, mask.el, group.el, add.el, matter.el, aqua.el, del.el]);
+    return el("div", { class: "layers-footer" }, [clip.el, mask.el, add.el, del.el]);
   }
 
   private active(): SceneLayer | undefined {
@@ -415,7 +466,7 @@ export class LayersPanel {
     const ed = this.editor;
     const glyph = el("span", {
       class: "layer-kind layer-child-kind",
-      html: icon(it.kind === "strokes3d" ? "pen" : it.kind === "light" ? "spark" : "cube"),
+      html: icon(it.kind === "strokes3d" ? "brush" : it.kind === "light" ? "spark" : "cube"),
     });
     const name = el("span", { class: "layer-name", text: it.label });
     const eye = el("button", { class: "layer-eye", type: "button", title: "Mostrar/ocultar" });
