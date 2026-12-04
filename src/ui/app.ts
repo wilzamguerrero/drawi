@@ -110,6 +110,9 @@ export class App {
         this.brushAdvanced.toggle(tab);
         this.wake();
       },
+      () => {
+        this.commandPalette.toggle();
+      },
     );
     // Panel de diagnóstico integrado (Ctrl+Alt+D / Ctrl+Alt+P). Accesible desde
     // consola como `window.__drawiDiag` y `window.__drawiPerf`.
@@ -247,17 +250,32 @@ export class App {
         else this.diagnostics.toggle();
         return;
       }
+      // Tab abre/cierra el super-panel modular al instante desde cualquier parte.
+      // Cuando está abierto cierra siempre a la primera pulsación (aunque el foco
+      // haya quedado en el selector de color, un slider o el fondo), evitando que
+      // el navegador salte el foco a otra herramienta. Cuando está cerrado, solo
+      // cede Tab si el usuario está escribiendo en un campo de texto real.
+      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (this.commandPalette.isOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.commandPalette.hide();
+          return;
+        }
+        const t = e.target as HTMLElement | null;
+        const isTextEdit =
+          !!t &&
+          (t.tagName === "TEXTAREA" ||
+            t.isContentEditable ||
+            (t.tagName === "INPUT" && (t as HTMLInputElement).type !== "range" && (t as HTMLInputElement).type !== "checkbox" && (t as HTMLInputElement).type !== "radio"));
+        if (!isTextEdit && !e.shiftKey) {
+          e.preventDefault();
+          this.commandPalette.show();
+          return;
+        }
+      }
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      // Tab abre el paletón de órdenes (buscar la herramienta escribiendo). Va tras
-      // el filtro de INPUT para no robar el tabulado de un campo; dentro del propio
-      // paletón su input maneja Tab para navegar la lista, así que aquí solo abre
-      // cuando está cerrado. Ctrl/Cmd+K (arriba) sigue funcionando como alternativa.
-      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !this.commandPalette.isOpen) {
-        e.preventDefault();
-        this.commandPalette.show();
-        return;
-      }
       if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
         e.preventDefault();
         this.help.toggle();

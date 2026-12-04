@@ -39,6 +39,12 @@ export type CommandEdit =
       unit: string;
       get: () => number;
       set: (v: number) => void;
+      /** Interruptor de presión/dinámica (Tamaño, Opacidad, Flujo). */
+      dynamicToggle?: {
+        get: () => boolean;
+        set: (v: boolean) => void;
+        title?: string;
+      };
     }
   | { kind: "toggle"; get: () => boolean; set: (v: boolean) => void }
   | { kind: "choice"; options: ChoiceOption[]; get: () => string; set: (v: string) => void };
@@ -51,6 +57,12 @@ export interface Command {
   keywords: string;
   /** Ruta de ancestros (dominio › grupo…) para desambiguar etiquetas repetidas. */
   trail: string[];
+  /** Dominio del esquema al que pertenece ("brush", "matter-cfg", "color", etc.). */
+  domainId: string;
+  /** Módulo lógico donde vive esta opción dentro del super-panel Tab. */
+  moduleId: string;
+  /** Si la opción aplica en el estado actual (false = contextual oculta sin búsqueda). */
+  visible: boolean;
   kind: Field["kind"] | "mode";
   /** Acción intrínseca (solo acciones, toggles y modos de pincel la tienen). */
   run: (() => void) | null;
@@ -89,12 +101,31 @@ function indexRadialPaths(tree: HotNode[]): Map<string, number[]> {
   return map;
 }
 
+/** Resuelve a qué tarjeta modular del super-panel Tab pertenece un campo. */
+function resolveModuleId(domainId: string, groupIds: string[], fieldId: string): string {
+  if (domainId === "brush") {
+    if (groupIds.includes("space-options")) return "brush-3d";
+    if (groupIds.includes("raster-dyn") || groupIds.includes("raster-transfer") || fieldId.startsWith("raster-")) {
+      return "brush-raster";
+    }
+    if (fieldId.startsWith("aqua-")) return "brush-aqua";
+    if (groupIds.includes("response") || groupIds.includes("profile")) return "brush-response";
+    return "brush";
+  }
+  if (domainId === "matter-cfg") return "matter";
+  if (domainId === "view") return "select";
+  return domainId;
+}
+
 /** Convierte un campo del esquema en una orden buscable (o null si no aplica). */
 function fieldToCommand(
   f: Field,
   editor: Editor,
   s: EditorState,
   trail: string[],
+  domainId: string,
+  groupIds: string[],
+  visible: boolean,
   dockTab: string | null,
   radial: Map<string, number[]>,
 ): Command | null {
@@ -128,6 +159,13 @@ function fieldToCommand(
       unit: f.unit ?? "",
       get: () => f.get(editor.state),
       set: (v) => f.set(v),
+      dynamicToggle: f.dynamicToggle
+        ? {
+            get: () => f.dynamicToggle!.get(editor.state),
+            set: (v) => f.dynamicToggle!.set(v),
+            title: f.dynamicToggle.title,
+          }
+        : undefined,
     };
   } else if (f.kind === "choice") {
     edit = { kind: "choice", options: f.options, get: () => f.get(editor.state), set: (v) => f.set(v) };
@@ -139,6 +177,9 @@ function fieldToCommand(
     icon: f.icon ? val(f.icon, s) : undefined,
     keywords: kws.join(" "),
     trail,
+    domainId,
+    moduleId: resolveModuleId(domainId, groupIds, f.id),
+    visible: visible && (f.visible ? f.visible(s) : true),
     kind: f.kind,
     run,
     edit,
@@ -159,6 +200,9 @@ function walk(
   editor: Editor,
   s: EditorState,
   trail: string[],
+  domainId: string,
+  groupIds: string[],
+  visible: boolean,
   tabId: string | null,
   dockOk: boolean,
   radial: Map<string, number[]>,
@@ -166,11 +210,24 @@ function walk(
 ): void {
   for (const n of nodes) {
     const okHere = dockOk && inDock(n);
+    const visHere = visible && (n.visible ? n.visible(s) : true);
     if (isGroup(n)) {
       const label = val(n.label ?? "", s);
-      walk(n.children, editor, s, label ? [...trail, label] : trail, tabId, okHere, radial, out);
+      walk(
+        n.children,
+        editor,
+        s,
+        label ? [...trail, label] : trail,
+        domainId,
+        [...groupIds, n.id],
+        visHere,
+        tabId,
+        okHere,
+        radial,
+        out,
+      );
     } else {
-      const cmd = fieldToCommand(n, editor, s, trail, okHere ? tabId : null, radial);
+      const cmd = fieldToCommand(n, editor, s, trail, domainId, groupIds, visHere, okHere ? tabId : null, radial);
       if (cmd) out.push(cmd);
     }
   }
@@ -190,6 +247,7 @@ export function buildCommands(editor: Editor, state: EditorState, hooks: MenuHoo
     const domainLabel = val(domain.label ?? domain.id, state);
     const isTab = DOCK_TAB_DOMAINS.includes(domain.id) && inDock(domain);
     const tabId = isTab ? domain.id : null;
+    const domainVisible = domain.visible ? domain.visible(state) : true;
 
     // Pincel por modos: cada modo es una orden que activa la herramienta y el modo.
     if (domain.layout === "brush-by-mode" && domain.brushByMode) {
@@ -202,6 +260,9 @@ export function buildCommands(editor: Editor, state: EditorState, hooks: MenuHoo
           icon: m.icon,
           keywords: `${m.label} ${m.title ?? ""} ${domainLabel}`,
           trail: [domainLabel],
+          domainId: domain.id,
+          moduleId: "brush",
+          visible: true,
           kind: "mode",
           run: () => bm.activate(m.value),
           edit: null,
@@ -213,7 +274,7 @@ export function buildCommands(editor: Editor, state: EditorState, hooks: MenuHoo
       }
     }
 
-    walk(domain.children, editor, state, [domainLabel], tabId, inDock(domain), radial, out);
+    walk(domain.children, editor, state, [domainLabel], domain.id, [], domainVisible, tabId, inDock(domain), radial, out);
   }
 
   if (hooks.diagnostics) {
@@ -221,45 +282,17 @@ export function buildCommands(editor: Editor, state: EditorState, hooks: MenuHoo
       id: "stroke-diagnostics",
       label: "Diagnóstico de trazo y latencia",
       icon: "help",
-      keywords: "diag diagnostico trazo latencia rendimiento performance fps ab estabilizador",
+      keywords: "diag diagnostico trazo latencia rendimiento performance fps ab estabilizador tilt",
       trail: ["Sistema"],
+      domainId: "file",
+      moduleId: "file",
+      visible: true,
       kind: "action",
       run: () => hooks.diagnostics?.(),
       edit: null,
       dockTab: null,
       radialPath: null,
       on: editor.strokeDiag.enabled,
-      disabled: false,
-    });
-  }
-
-  if (hooks.brushAdvanced) {
-    out.push({
-      id: "brush-advanced",
-      label: "Ajustes avanzados del pincel",
-      icon: "tune",
-      keywords: "pincel avanzados brush advanced ajustes punta dispersion transferencia",
-      trail: ["Pincel"],
-      kind: "action",
-      run: () => hooks.brushAdvanced?.("tip"),
-      edit: null,
-      dockTab: null,
-      radialPath: null,
-      on: false,
-      disabled: false,
-    });
-    out.push({
-      id: "pen-pressure-curve",
-      label: "Curva de presión del lápiz",
-      icon: "brush",
-      keywords: "presion curva pressure curve lapiz suave fuerte sensibilidad magma",
-      trail: ["Pincel"],
-      kind: "action",
-      run: () => hooks.brushAdvanced?.("dynamics"),
-      edit: null,
-      dockTab: null,
-      radialPath: null,
-      on: false,
       disabled: false,
     });
   }

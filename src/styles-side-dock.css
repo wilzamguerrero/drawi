@@ -394,10 +394,20 @@
 }
 
 /* Abierta: la categoría cuyo cajón está desplegado. */
-.dock-tab.is-open {
+.dock-tab.is-open,
+.dock-tool-btn.is-active {
   background: #35618c;
   border-color: #5a9fd4;
   color: #ffffff;
+}
+
+.dock-sep {
+  display: block;
+  width: 20px;
+  height: 1px;
+  margin: 4px auto;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 1px;
 }
 
 /* Responsive: en pantallas estrechas el cajón no se pasa de ancho. */

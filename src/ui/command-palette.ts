@@ -1,47 +1,109 @@
-import type { Editor } from "../app/editor";
-import { el, setClass } from "./dom";
+import type { Editor, EditorState } from "../app/editor";
+import { DEFAULT_PALETTES } from "../core/color";
+import type { BrushMode } from "../stroke/types";
+import { ColorPicker } from "./color-picker";
+import { clear, el, setClass } from "./dom";
 import { MateriaEdge } from "./fx/materia-edge";
-import { MateriaFx, prefersReducedMotion } from "./fx/materia";
+import { prefersReducedMotion } from "./fx/materia";
 import { icon } from "./icons";
 import type { MenuHooks } from "./hotbox/menu";
 import { buildCommands, type Command, type CommandEdit } from "./model/to-commands";
+import { PressureCurveWidget } from "./pressure-curve";
 
 /**
- * Puertos del paletón hacia el resto de la app: abrir la opción en su panel del
- * dock, o hacerla nacer como chip en el lienzo. Los cablea `app.ts` (dock y
- * chips radiales); el paletón no conoce esas piezas, solo estos dos verbos.
+ * Puertos del super-panel hacia el resto de la app: abrir la opción en el dock
+ * (ahora solo Capas), o hacerla nacer como chip flotante en el lienzo.
  */
 export interface PalettePorts {
-  /** Abre la pestaña del dock indicada y resalta el campo. */
   openPanel(dockTab: string, fieldId: string): void;
-  /** Nace un chip en el lienzo para el nodo del camino radial dado. */
   spawnChip(path: number[], id: string): void;
 }
 
+interface ModuleSpec {
+  id: string;
+  title: string;
+  icon: string;
+  /** Módulo contextual: solo aparece cuando está activo (o si hay búsqueda). */
+  contextual?: boolean;
+  /** Predicado para mostrar el módulo contextual sin búsqueda. */
+  isActive?: (s: EditorState) => boolean;
+  /** Etiqueta de insignia cuando es contextual y está activo. */
+  badge?: string;
+}
+
+const MODULE_SPECS: ModuleSpec[] = [
+  { id: "brush", title: "Pincel", icon: "brush" },
+  {
+    id: "brush-raster-presets",
+    title: "Pinceles ráster",
+    icon: "grid",
+    contextual: true,
+    isActive: (s) => s.brush.asRaster && s.brush.mode !== "erase",
+    badge: "Biblioteca",
+  },
+  {
+    id: "brush-raster",
+    title: "Ajustes ráster",
+    icon: "spark",
+    contextual: true,
+    isActive: (s) => s.brush.asRaster && s.brush.mode !== "erase",
+    badge: "Ráster",
+  },
+  {
+    id: "brush-aqua",
+    title: "Acuarela",
+    icon: "droplet",
+    contextual: true,
+    isActive: (s) => s.brush.asAqua && s.brush.mode !== "erase",
+    badge: "Fluido",
+  },
+  { id: "brush-response", title: "Presión y respuesta", icon: "smooth" },
+  { id: "color", title: "Color", icon: "palette" },
+  { id: "matter", title: "Materia", icon: "shape" },
+  { id: "symmetry", title: "Simetría", icon: "symmetry" },
+  {
+    id: "brush-3d",
+    title: "Espacio 3D",
+    icon: "cube",
+    contextual: true,
+    isActive: (s) => s.mode3d,
+    badge: "3D",
+  },
+  { id: "select", title: "Selección y vista", icon: "selectOutline" },
+  { id: "layers", title: "Capas", icon: "layers" },
+  { id: "file", title: "Archivo y sistema", icon: "file" },
+];
+
+const BRUSH_MODES: { mode: BrushMode; label: string; icon: string; key: string }[] = [
+  { mode: "stroke", label: "Trazo", icon: "brush", key: "1" },
+  { mode: "fill", label: "Relleno", icon: "droplet", key: "2" },
+  { mode: "pull", label: "Arrastre", icon: "matter", key: "3" },
+  { mode: "erase", label: "Borrador", icon: "eraser", key: "4" },
+];
+
+/** Toggles que hacen aparecer o desaparecer módulos contextuales al instante. */
+const CONTEXT_SWITCH_IDS = new Set([
+  "as-raster",
+  "as-aqua",
+  "as-matter",
+  "space-on",
+  "mode-stroke",
+  "mode-fill",
+  "mode-pull",
+  "mode-erase",
+]);
+
 // -------------------------------------------------------------- búsqueda difusa
 
-/**
- * Pliega un texto a minúsculas y SIN acentos conservando la longitud (un
- * carácter de entrada → uno de salida). Así los índices que devuelve `fuzzy`
- * siguen señalando las letras correctas del texto original al resaltarlas, y
- * escribir "simetria" encuentra "Simetría".
- */
 function fold(s: string): string {
   let out = "";
   for (const ch of s) {
-    const f = ch.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+    const f = ch.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
     out += f.length ? f[0] : ch.toLowerCase();
   }
   return out;
 }
 
-/**
- * Coincidencia por subsecuencia (estilo VSCode/Sublime): las letras de la
- * consulta aparecen en orden dentro del texto, no necesariamente juntas.
- * Devuelve una puntuación (mayor = mejor) y las posiciones acertadas para
- * resaltarlas, o null si no encaja. Premia el inicio de palabra y las letras
- * seguidas; penaliza levemente los textos largos para desempatar.
- */
 function fuzzy(query: string, text: string): { score: number; hits: number[] } | null {
   const q = fold(query);
   const t = fold(text);
@@ -53,8 +115,8 @@ function fuzzy(query: string, text: string): { score: number; hits: number[] } |
   for (let ti = 0; ti < t.length && qi < q.length; ti++) {
     if (t[ti] !== q[qi]) continue;
     hits.push(ti);
-    score += prev === ti - 1 ? 6 : 1; // letras consecutivas
-    if (ti === 0 || t[ti - 1] === " " || t[ti - 1] === "-") score += 9; // inicio de palabra
+    score += prev === ti - 1 ? 6 : 1;
+    if (ti === 0 || t[ti - 1] === " " || t[ti - 1] === "-") score += 9;
     prev = ti;
     qi++;
   }
@@ -65,137 +127,197 @@ function fuzzy(query: string, text: string): { score: number; hits: number[] } |
 }
 
 /**
- * Paletón de órdenes.
+ * Super-panel modular con buscador (Tab / Ctrl+K).
  *
- * Se abre con Ctrl/Cmd+K o Tab: un cuadro flotante donde escribes y la opción
- * más cercana se filtra y se selecciona. Se alimenta del MISMO esquema único que
- * el dock y el radial (`buildCommands`), así que actualizar el esquema lo
- * actualiza sin tocar aquí. Cada fila muestra su RUTA (dominio › grupo) para
- * distinguir etiquetas repetidas (las dos "Opacidad"), y a la derecha dos
- * botones: abrir la opción en su panel del dock, y hacerla nacer como chip en el
- * lienzo (igual que el desgarro del radial). Enter aplica la acción primaria,
- * ↑/↓ mueven el resaltado, Esc cierra.
- *
- * Comparte el lenguaje visual del resto y, en concreto, la entrada/salida del
- * panel de ayuda: las mismas partículas (MateriaFx) forman y deshacen el cuadro,
- * y su piel es un borde vivo ondulante (MateriaEdge, sus cuatro lados porque el
- * cuadro flota) igual que el de los paneles laterales. Así toda la interfaz se
- * siente hecha de la misma materia.
+ * Ocupa toda la pantalla dejando un margen exterior respirable, con buscador
+ * fijo arriba y un tablero infinito scrollable de tarjetas modulares —cada una
+ * envuelta en su propia piel orgánica animada (`MateriaEdge`)—. Agrupa Pincel,
+ * Pincel ráster (contextual), Acuarela (contextual), Respuesta, Color, Materia,
+ * Simetría, Espacio 3D (contextual), Selección y Archivo/Sistema, manteniendo
+ * edición en línea y creación de chips radiales desde cualquier opción.
  */
 export class CommandPalette {
   readonly el: HTMLElement;
   private open = false;
 
-  /** Clave para recordar entre sesiones dónde se dejó el buscador. */
-  private static readonly STATE_KEY = "drawi.cmd.state";
-
   private editor: Editor;
   private hooks: MenuHooks;
   private ports: PalettePorts;
 
-  private dialog: HTMLElement;
+  private shell: HTMLElement;
+  private topbar: HTMLElement;
+  private topEdge: MateriaEdge;
   private input: HTMLInputElement;
-  private results: HTMLElement;
-  private edge: MateriaEdge;
-  /** Partículas (metaball) que forman/deshacen el cuadro. Sistema compartido. */
-  private fx: MateriaFx;
-  private fxTimer = 0;
-  /** Tiempo de la expansión (círculo → cuadro con más partículas). */
-  private bloomTimer = 0;
-  /** Segundo tiempo: revela el buscador una vez la caja está llena. */
-  private revealTimer = 0;
-  /** Temporizador de la cascada fila a fila (solo al abrir). */
-  private rowCascadeTimer = 0;
+  private clearBtn: HTMLButtonElement;
+  private matchCount: HTMLElement;
+  private quickModes: Map<BrushMode, HTMLButtonElement> = new Map();
+  private quickSelectBtn!: HTMLButtonElement;
+  private board: HTMLElement;
+
+  /** Pieles vivas de cada tarjeta modular montada actualmente. */
+  private cardEdges: MateriaEdge[] = [];
+  private collapsedModules = new Set<string>();
 
   private commands: Command[] = [];
-  /** Órdenes visibles tras el filtrado, en el orden mostrado. */
   private filtered: Command[] = [];
   private rows: HTMLElement[] = [];
   private activeIndex = -1;
   private query = "";
-  /** Id de la última orden resaltada: se restaura al reabrir el buscador. */
-  private lastActiveId: string | null = null;
+  private hideTimer = 0;
+
+  // Widgets persistentes para no perder el estado de arrastre.
+  private colorPicker: ColorPicker | null = null;
+  private pressureCurve: PressureCurveWidget | null = null;
+  private lastCols = 0;
+  private onResize = (): void => {
+    if (!this.open) return;
+    const cols = this.computeCols();
+    if (cols !== this.lastCols) this.refreshLive();
+  };
 
   constructor(editor: Editor, hooks: MenuHooks, ports: PalettePorts) {
     this.editor = editor;
     this.hooks = hooks;
     this.ports = ports;
 
-    // Recuperar dónde se quedó el buscador la última vez (consulta + fila).
-    const saved = this.readState();
-    this.query = saved.q;
-    this.lastActiveId = saved.id;
-
     this.input = el("input", {
       class: "cmd-input",
       type: "text",
-      placeholder: "Buscar herramienta o accion…",
+      placeholder: "Buscar herramienta, pincel, materia, simetría, diagnóstico…",
       aria: { label: "Buscar herramienta o accion" },
     }) as HTMLInputElement;
     this.input.autocomplete = "off";
     this.input.spellcheck = false;
     this.input.addEventListener("input", () => {
       this.query = this.input.value;
-      this.renderResults();
-      this.saveState();
+      this.clearBtn.hidden = this.query.length === 0;
+      this.renderBoard();
     });
 
-    const head = el("div", { class: "cmd-head cmd-rise" }, [
+    this.clearBtn = el("button", {
+      class: "cmd-clear-btn",
+      type: "button",
+      title: "Limpiar búsqueda",
+      html: icon("close"),
+    }) as HTMLButtonElement;
+    this.clearBtn.hidden = true;
+    this.clearBtn.addEventListener("click", () => {
+      this.query = "";
+      this.input.value = "";
+      this.clearBtn.hidden = true;
+      this.renderBoard();
+      this.input.focus({ preventScroll: true });
+    });
+
+    this.matchCount = el("span", { class: "cmd-count" });
+
+    // Barra compacta de herramientas rápidas (Selección + 4 modos de pincel con iconos).
+    const quickBar = el("div", { class: "cmd-quick-modes", role: "group", aria: { label: "Modos rápidos" } });
+    this.quickSelectBtn = el("button", {
+      class: "cmd-qbtn",
+      type: "button",
+      title: "Selección (V)",
+      html: icon("select"),
+    }) as HTMLButtonElement;
+    this.quickSelectBtn.addEventListener("click", () => {
+      this.editor.setTool("select");
+      this.syncQuickModes();
+    });
+    quickBar.appendChild(this.quickSelectBtn);
+    quickBar.appendChild(el("span", { class: "cmd-qsep" }));
+
+    for (const m of BRUSH_MODES) {
+      const b = el("button", {
+        class: "cmd-qbtn",
+        type: "button",
+        title: `${m.label} (${m.key})`,
+        html: icon(m.icon),
+      }) as HTMLButtonElement;
+      b.addEventListener("click", () => {
+        this.editor.setTool("brush");
+        this.editor.setBrush({ mode: m.mode });
+        this.refreshLive();
+      });
+      this.quickModes.set(m.mode, b);
+      quickBar.appendChild(b);
+    }
+
+    // Accesos directos compactos a paneles flotantes (Rueda y Diagnóstico).
+    const quickTools = el("div", { class: "cmd-quick-tools" });
+    const wheelBtn = el("button", {
+      class: "cmd-qpill",
+      type: "button",
+      title: "Rueda de color (R)",
+      html: `${icon("wheel")}<span>Rueda</span>`,
+    });
+    wheelBtn.addEventListener("click", () => {
+      this.hide();
+      this.hooks.toggleWheel();
+    });
+    quickTools.appendChild(wheelBtn);
+
+    if (this.hooks.diagnostics) {
+      const diagBtn = el("button", {
+        class: "cmd-qpill",
+        type: "button",
+        title: "Diagnóstico de trazo y latencia (Ctrl+Alt+P)",
+        html: `${icon("help")}<span>Diag</span>`,
+      });
+      diagBtn.addEventListener("click", () => {
+        this.hide();
+        this.hooks.diagnostics?.();
+      });
+      quickTools.appendChild(diagBtn);
+    }
+
+    const closeBtn = el("button", {
+      class: "cmd-close-btn",
+      type: "button",
+      title: "Cerrar (Esc / Tab)",
+      html: icon("close"),
+    });
+    closeBtn.addEventListener("click", () => this.hide());
+
+    const topInner = el("div", { class: "cmd-topbar-inner" }, [
       el("span", { class: "cmd-search-ico", html: icon("search") }),
       this.input,
+      this.clearBtn,
+      this.matchCount,
+      quickBar,
+      quickTools,
       el("span", { class: "cmd-hint", html: `Enter ${icon("enter")}` }),
+      closeBtn,
     ]);
 
-    this.results = el("ul", { class: "cmd-results cmd-rise", role: "listbox" });
-    (this.results.style as CSSStyleDeclaration).setProperty("--i", "1");
+    this.topEdge = new MateriaEdge({ fill: "#161619", radius: 18, amplitude: 5, inset: 10, full: true });
+    this.topEdge.el.classList.add("cmd-card-skin");
 
-    const content = el("div", { class: "cmd-content" }, [head, this.results]);
+    this.topbar = el("header", { class: "cmd-topbar" }, [this.topEdge.el, topInner]);
 
-    // Piel: relleno del cuadro como SVG vectorial con los cuatro bordes vivos,
-    // igual que la del panel de ayuda. Mismo negro (#161619) que el dock, los
-    // paneles laterales y el menú radial.
-    this.edge = new MateriaEdge({ fill: "#161619", radius: 22, amplitude: 9, inset: 16, full: true });
-    this.edge.el.classList.add("cmd-skin");
+    this.board = el("div", { class: "cmd-board", role: "listbox", aria: { label: "Paneles modulares" } });
 
-    // Emblema en la esquina superior derecha: tres círculos de la misma materia
-    // negra del menú radial. El grande lleva el logo y ondula como el núcleo del
-    // radial (.materia-blob) mientras deriva suave y "al azar"; los dos pequeños lo
-    // acompañan con su propia deriva. Decorativo (aria-hidden); el logo es un icono
-    // de relleno que el usuario sustituirá por el suyo. Como el logo va DENTRO del
-    // círculo grande, hereda su deriva y se mantiene centrado y nítido.
-    const brand = el("div", { class: "cmd-brand", aria: { hidden: "true" } }, [
-      el("span", { class: "cmd-brand-dot cmd-brand-a" }),
-      el("span", { class: "cmd-brand-dot cmd-brand-b" }),
-      el("span", { class: "cmd-brand-core" }, [
-        el("span", { class: "cmd-brand-logo", html: icon("shape") }),
-      ]),
+    this.shell = el("div", { class: "cmd-shell", role: "dialog", aria: { label: "Super-panel modular" } }, [
+      this.topbar,
+      this.board,
     ]);
 
-    this.dialog = el("div", { class: "cmd-dialog", role: "dialog", aria: { label: "Paleta de ordenes" } }, [
-      this.edge.el,
-      content,
-      brand,
-    ]);
-
-    // Capa de partículas: hermana del diálogo, para que la opacidad del cuadro al
-    // abrir/cerrar no la afecte. Núcleo REDONDO y pequeño en el centro, como el
-    // menú radial: la masa "aparece desde el centro". Mismos parámetros que el menú
-    // radial (coreSize 112, reach 96, 8 gotas) para que el arranque se vea igual:
-    // varias gotas VIAJAN desde fuera hacia el centro y ahí cuaja el círculo (el
-    // `reach` mayor que el radio del núcleo es lo que hace visible ese viaje; con un
-    // reach pegado al borde las gotas no se movían y solo "aparecía" un blob). Luego
-    // el cuadro, al crecer (bloom), rebasa este círculo hasta llenar los bordes.
-    this.fx = new MateriaFx({ coreSize: 112, reach: 96, dots: 8, solidCore: true, gatherMs: 420, scatterMs: 300 });
-
-    this.el = el("div", { class: "cmd-overlay" }, [this.fx.el, this.dialog]);
+    this.el = el("div", { class: "cmd-overlay" }, [this.shell]);
     this.el.hidden = true;
 
-    // Clic fuera del cuadro: cerrar.
+    // Clic fuera de las tarjetas/barra (en el fondo del overlay o huecos entre columnas): cerrar.
     this.el.addEventListener("pointerdown", (e) => {
-      if (e.target === this.el) this.hide();
+      const t = e.target as HTMLElement | null;
+      if (
+        t === this.el ||
+        t === this.shell ||
+        t === this.board ||
+        (t && t.classList.contains("cmd-masonry-col"))
+      ) {
+        this.hide();
+      }
     });
-    // Teclado del paletón (burbujea desde el input): navegar, ejecutar, cerrar.
     this.el.addEventListener("keydown", (e) => this.onKey(e));
+    window.addEventListener("resize", this.onResize);
   }
 
   mount(parent: HTMLElement): void {
@@ -213,123 +335,76 @@ export class CommandPalette {
 
   show(): void {
     if (this.open) return;
+    window.clearTimeout(this.hideTimer);
     this.el.hidden = false;
     this.open = true;
 
-    // Órdenes al día (etiquetas y estados frescos). Se derivan del esquema único,
-    // con el estado del momento para la ruta y los estados. NO se limpia la
-    // consulta: el buscador retoma donde se quedó (misma búsqueda y fila).
     this.commands = buildCommands(this.editor, this.editor.state, this.hooks);
     this.input.value = this.query;
-    // Capturar la fila recordada ANTES de renderResults: este fija la fila 0 (y de
-    // paso sobreescribe lastActiveId), así que sin capturar aquí se perdería.
-    const restoreId = this.lastActiveId;
-    this.renderResults();
-    this.restoreActive(restoreId);
+    this.clearBtn.hidden = this.query.length === 0;
+    this.syncQuickModes();
+    this.renderBoard();
 
-    window.clearTimeout(this.fxTimer);
-    window.clearTimeout(this.bloomTimer);
-    window.clearTimeout(this.revealTimer);
-    window.clearTimeout(this.rowCascadeTimer);
-    this.results.classList.remove("is-entering");
-    this.dialog.classList.remove("is-closing", "is-forming");
-    this.setRevealed(false);
-    this.edge.start();
+    this.topEdge.start();
+    for (const e of this.cardEdges) e.start();
 
     if (prefersReducedMotion()) {
-      // Sin movimiento: aparición directa, sin partículas ni cascada.
       this.el.classList.add("is-visible");
-      this.setRevealed(true);
-      this.fx.clear();
       this.focusInput();
       return;
     }
 
-    // El fondo entra con su propia transición; un reflow fija el estado oculto
-    // antes de marcar .is-visible para que el navegador anime el fundido.
     void this.el.offsetWidth;
     this.el.classList.add("is-visible");
-
-    // Medir el cuadro a tamaño real (sin el scale de .is-forming) para centrar la
-    // masa y para saber hasta dónde debe expandirse en la fase de bloom.
-    const r = this.dialog.getBoundingClientRect();
-    const cx = r.width > 0 ? r.left + r.width / 2 : window.innerWidth / 2;
-    const cy = r.height > 0 ? r.top + r.height / 2 : window.innerHeight / 2;
-    const rw = r.width > 0 ? r.width : 560;
-    const rh = r.height > 0 ? r.height : 340;
-    this.fx.center(cx, cy);
-
-    // Secuencia, como pidió el usuario: un solo gesto continuo, sin que el círculo
-    // llegue a "descansar" formado en medio.
-    //  1) GATHER como el menú radial: varias gotas viajan desde fuera hacia el
-    //     centro. Su curva es ease-out fuerte, así que a ~0.6 de la duración las
-    //     gotas ya están prácticamente juntas.
-    //  2) En ese punto —sin pausa— disparamos el BLOOM: el mismo impulso que las
-    //     juntó las abre hacia la forma del cuadro. Al solaparse con la cola del
-    //     gather no se percibe un círculo en reposo ni un corte entre fases.
-    //  3) SIN esperar a que el bloom acabe: en cuanto las gotas ya casi cubren el
-    //     cuadro (~0.55 de bloomMs; su curva ease-out ya las llevó a su sitio) la
-    //     caja empieza su crossfade y la masa su fadeOut A LA VEZ, y el contenido
-    //     se revela enseguida (revealMs corto). Así el relevo partículas→buscador
-    //     es ágil y directo, no una espera tras la masa: dinámico, de producción.
-    this.dialog.classList.add("is-forming");
-    this.fx.gather();
-
-    this.fxTimer = window.setTimeout(() => {
-      if (!this.open) return;
-      this.fx.bloom(rw, rh, 22); // el impulso sigue hacia afuera y cubre el cuadro
-      this.bloomTimer = window.setTimeout(() => {
-        if (!this.open) return;
-        this.dialog.classList.remove("is-forming"); // la caja aparece sobre la masa
-        this.fx.fadeOut();
-        this.revealTimer = window.setTimeout(() => {
-          if (!this.open) return;
-          this.setRevealed(true); // ...y con ella, el buscador
-          this.playRowCascade();
-          this.focusInput();
-        }, 120);
-      }, Math.round(this.fx.bloomMs * 0.55));
-    }, Math.round(this.fx.gatherMs * 0.6));
+    requestAnimationFrame(() => this.focusInput());
   }
 
   hide(): void {
     if (!this.open) return;
     this.open = false;
-    this.saveState();
-
-    window.clearTimeout(this.fxTimer);
-    window.clearTimeout(this.bloomTimer);
-    window.clearTimeout(this.revealTimer);
-    window.clearTimeout(this.rowCascadeTimer);
-    this.results.classList.remove("is-entering");
-    this.dialog.classList.remove("is-forming");
     this.input.blur();
-    // El contenido se recoge de inmediato para que el cuadro quede "vacío" antes
-    // de desintegrarse: primero se va el texto, luego la masa.
-    this.setRevealed(false);
-    this.edge.collapse();
+    if (document.activeElement instanceof HTMLElement && this.el.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+
+    this.topEdge.stop();
+    for (const e of this.cardEdges) e.stop();
+    this.el.classList.remove("is-visible");
 
     if (prefersReducedMotion()) {
-      this.el.classList.remove("is-visible");
       this.el.hidden = true;
-      this.dialog.classList.remove("is-closing");
       return;
     }
 
-    this.el.classList.remove("is-visible");
+    window.clearTimeout(this.hideTimer);
+    this.hideTimer = window.setTimeout(() => {
+      if (!this.open) this.el.hidden = true;
+    }, 180);
+  }
 
-    // El cuadro se desintegra en partículas al irse: sale como entró. Se mide
-    // aún a tamaño real (no se le ha aplicado el scale de salida).
-    this.syncFxToDialog();
-    this.dialog.classList.add("is-closing");
-    this.fx.scatter();
+  /** Reconstruye el tablero preservando scroll cuando cambia un modo contextual en vivo. */
+  private refreshLive(): void {
+    if (!this.open) return;
+    const prevScroll = this.el.scrollTop;
+    this.commands = buildCommands(this.editor, this.editor.state, this.hooks);
+    this.syncQuickModes();
+    this.renderBoard();
+    this.el.scrollTop = prevScroll;
+  }
 
-    this.fxTimer = window.setTimeout(() => {
-      if (this.open) return;
-      this.el.hidden = true;
-      this.dialog.classList.remove("is-closing");
-      this.fx.clear();
-    }, this.fx.scatterMs);
+  private computeCols(): number {
+    const w = window.innerWidth;
+    if (w >= 1180) return 3;
+    if (w >= 780) return 2;
+    return 1;
+  }
+
+  private syncQuickModes(): void {
+    const s = this.editor.state;
+    setClass(this.quickSelectBtn, "is-active", s.tool === "select");
+    for (const [mode, btn] of this.quickModes) {
+      setClass(btn, "is-active", s.tool === "brush" && s.brush.mode === mode);
+    }
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -344,7 +419,8 @@ export class CommandPalette {
         break;
       case "Tab":
         e.preventDefault();
-        this.setActive(this.activeIndex + (e.shiftKey ? -1 : 1));
+        e.stopPropagation();
+        this.hide();
         break;
       case "Enter":
         e.preventDefault();
@@ -361,96 +437,602 @@ export class CommandPalette {
   }
 
   private focusInput(): void {
-    // Enfocar sin desplazar el cuadro recién formado. Se selecciona el texto
-    // recordado para que baste teclear para reemplazarlo (y Enter re-ejecute la
-    // fila recordada si no se toca nada).
     this.input.focus({ preventScroll: true });
-    this.input.select();
+    if (this.query.length > 0) this.input.select();
   }
 
-  /** Filtra las órdenes por la consulta y repinta la lista. */
-  private renderResults(): void {
-    const q = this.query.trim();
-    let picked: Array<{ cmd: Command; hits: number[] }>;
+  private clearBoard(): void {
+    for (const e of this.cardEdges) e.dispose();
+    this.cardEdges = [];
+    this.filtered = [];
+    this.rows = [];
+    clear(this.board);
+  }
 
-    if (!q) {
-      // Sin consulta: todas, en el orden del esquema (mismo que el radial).
-      picked = this.commands.map((cmd) => ({ cmd, hits: [] }));
-    } else {
-      const scored: Array<{ cmd: Command; hits: number[]; score: number }> = [];
-      for (const cmd of this.commands) {
-        // Se puntúa contra la etiqueta (con resaltado) y, si falla, contra la ruta +
-        // sinónimos (sin resaltar, y con menos peso) para que "espejo" o "acabado"
-        // encuentren la opción sin ensuciar el resaltado de la etiqueta.
+  /** Pinta las tarjetas modulares (filtradas y marcadas si hay consulta). */
+  private renderBoard(): void {
+    this.clearBoard();
+    const s = this.editor.state;
+    const q = this.query.trim();
+    const isSearching = q.length > 0;
+
+    // Agrupar comandos por moduleId.
+    const byModule = new Map<string, Array<{ cmd: Command; hits: number[]; score: number }>>();
+
+    for (const cmd of this.commands) {
+      // Los 4 modos del pincel ya viven como botones iconográficos en la barra superior y
+      // en la cabecera de la tarjeta Pincel; solo los mostramos como filas al buscar.
+      if (!isSearching && cmd.kind === "mode") continue;
+      // Sin búsqueda, ocultamos campos contextuales que no aplican al modo actual.
+      if (!isSearching && !cmd.visible) continue;
+
+      if (!isSearching) {
+        let arr = byModule.get(cmd.moduleId);
+        if (!arr) {
+          arr = [];
+          byModule.set(cmd.moduleId, arr);
+        }
+        arr.push({ cmd, hits: [], score: 0 });
+      } else {
         const label = fuzzy(q, cmd.label);
         if (label) {
-          scored.push({ cmd, hits: label.hits, score: label.score });
+          let arr = byModule.get(cmd.moduleId);
+          if (!arr) {
+            arr = [];
+            byModule.set(cmd.moduleId, arr);
+          }
+          arr.push({ cmd, hits: label.hits, score: label.score });
           continue;
         }
         const alt = fuzzy(q, `${cmd.trail.join(" ")} ${cmd.keywords}`);
-        if (alt) scored.push({ cmd, hits: [], score: alt.score - 8 });
+        if (alt) {
+          let arr = byModule.get(cmd.moduleId);
+          if (!arr) {
+            arr = [];
+            byModule.set(cmd.moduleId, arr);
+          }
+          arr.push({ cmd, hits: [], score: alt.score - 8 });
+        }
       }
-      scored.sort((a, b) => b.score - a.score);
-      picked = scored;
     }
 
-    this.filtered = picked.map((p) => p.cmd);
-    this.rows = [];
-    this.results.innerHTML = "";
-    // Escribir cancela la cascada de apertura: los resultados filtrados aparecen al
-    // instante, no fila a fila (eso solo pasa al abrir, vía playRowCascade).
-    window.clearTimeout(this.rowCascadeTimer);
-    this.results.classList.remove("is-entering");
+    if (isSearching) {
+      for (const arr of byModule.values()) arr.sort((a, b) => b.score - a.score);
+    }
 
-    if (picked.length === 0) {
-      this.results.appendChild(el("li", { class: "cmd-empty", text: "Sin resultados" }));
+    // Al buscar, ordenamos los módulos por su mejor coincidencia para que la tarjeta
+    // más relevante aparezca primero y Enter ejecute la mejor opción al instante.
+    const orderedSpecs = isSearching
+      ? [...MODULE_SPECS].sort((a, b) => {
+          const sa = byModule.get(a.id)?.[0]?.score ?? -999;
+          const sb = byModule.get(b.id)?.[0]?.score ?? -999;
+          return sb - sa;
+        })
+      : MODULE_SPECS;
+
+    const colCount = this.computeCols();
+    this.lastCols = colCount;
+    const cols: HTMLElement[] = [];
+    const colHeights: number[] = [];
+    for (let i = 0; i < colCount; i++) {
+      const col = el("div", { class: "cmd-masonry-col" });
+      cols.push(col);
+      colHeights.push(0);
+    }
+
+    let renderedCards = 0;
+
+    for (const spec of orderedSpecs) {
+      const items = byModule.get(spec.id) ?? [];
+
+      // Sin búsqueda: ocultar módulos contextuales inactivos (p. ej. Ráster si asRaster=false).
+      if (!isSearching && spec.contextual && spec.isActive && !spec.isActive(s)) continue;
+
+      // Con búsqueda: mostrar módulos con coincidencias o widgets propios que coincidan.
+      const colorSearchHit = isSearching && spec.id === "color" && !!fuzzy(q, "color paleta swatches rueda hsv");
+      const presetSearchHit =
+        isSearching &&
+        spec.id === "brush-raster-presets" &&
+        !!fuzzy(q, "pinceles raster abr presets biblioteca importar guardar");
+      const curveSearchHit =
+        isSearching &&
+        spec.id === "brush-response" &&
+        !!fuzzy(q, "curva presion pressure curve lapiz suave fuerte magma");
+      if (isSearching && items.length === 0 && !colorSearchHit && !presetSearchHit && !curveSearchHit) continue;
+
+      // Sin búsqueda: omitir módulos sin controles (salvo los de widget propio).
+      const hasOwnWidget = spec.id === "color" || spec.id === "brush-raster-presets";
+      if (!isSearching && items.length === 0 && !hasOwnWidget) continue;
+
+      const card = this.buildModuleCard(spec, items, s, isSearching);
+
+      // Masonry dinámico: asigna cada tarjeta a la columna más corta estimada
+      // (en búsqueda, las 3 primeras llenan de izquierda a derecha para que el #1 quede arriba-izquierda).
+      let targetCol = 0;
+      if (isSearching && renderedCards < colCount) {
+        targetCol = renderedCards;
+      } else {
+        let minH = colHeights[0];
+        for (let c = 1; c < colCount; c++) {
+          if (colHeights[c] < minH) {
+            minH = colHeights[c];
+            targetCol = c;
+          }
+        }
+      }
+      cols[targetCol].appendChild(card);
+
+      // Peso estimado para equilibrar columnas sin causar forced reflow por cada tarjeta.
+      const collapsed = !isSearching && this.collapsedModules.has(spec.id);
+      let estH = 72;
+      if (!collapsed) {
+        estH += items.length * 34;
+        if (spec.id === "color") estH += 270;
+        else if (spec.id === "brush-response") estH += 190;
+        else if (spec.id === "brush-raster-presets") {
+          estH += 64 + Math.ceil(Math.max(1, s.rasterPresets.length) / 4) * 66;
+        } else if (spec.id === "brush") estH += 48;
+      }
+      colHeights[targetCol] += estH;
+      renderedCards++;
+    }
+
+    if (renderedCards === 0) {
+      this.board.appendChild(
+        el("div", { class: "cmd-empty-card" }, [
+          el("span", { class: "cmd-empty-ico", html: icon("search") }),
+          el("span", { text: `Sin resultados para “${q}”` }),
+        ]),
+      );
       this.activeIndex = -1;
+      this.matchCount.textContent = "0";
+      this.matchCount.hidden = false;
       return;
     }
 
-    picked.forEach(({ cmd, hits }, k) => {
-      const row = el("li", { class: "cmd-row", role: "option" });
-      row.appendChild(el("span", { class: "cmd-ico", html: cmd.icon ? icon(cmd.icon) : "" }));
-      row.appendChild(this.renderMain(cmd, hits));
-      // Control editable en línea (número/interruptor/elección) antes de los botones:
-      // ajustar el valor sin salir del buscador ni ir al panel.
-      const editEl = this.renderEdit(cmd, row);
-      if (editEl) row.appendChild(editEl);
-      row.appendChild(this.renderActions(cmd));
-      setClass(row, "is-on", cmd.on);
-      setClass(row, "is-disabled", cmd.disabled);
-      // Índice para escalonar la entrada fila a fila al abrir (--row).
-      row.style.setProperty("--row", String(k));
-      row.addEventListener("pointermove", () => this.setActive(k));
-      row.addEventListener("click", () => {
-        this.setActive(k);
-        this.runActive();
-      });
-      this.rows.push(row);
-      this.results.appendChild(row);
-    });
+    for (const col of cols) {
+      if (col.childElementCount > 0) this.board.appendChild(col);
+    }
 
-    this.setActive(0);
+    if (isSearching) {
+      this.matchCount.textContent = `${this.filtered.length}`;
+      this.matchCount.hidden = false;
+      this.setActive(0);
+    } else {
+      this.matchCount.hidden = true;
+      this.activeIndex = -1;
+    }
   }
 
-  /** Bloque central de una fila: etiqueta (con resaltado) + ruta (dominio › grupo). */
-  private renderMain(cmd: Command, hits: number[]): HTMLElement {
-    const kids = [this.renderLabel(cmd.label, hits)];
-    if (cmd.trail.length) {
-      kids.push(el("span", { class: "cmd-trail", text: cmd.trail.join(" › ") }));
+  private buildModuleCard(
+    spec: ModuleSpec,
+    items: Array<{ cmd: Command; hits: number[]; score: number }>,
+    s: EditorState,
+    isSearching: boolean,
+  ): HTMLElement {
+    const collapsed = !isSearching && this.collapsedModules.has(spec.id);
+
+    const headLeft = el("div", { class: "cmd-card-title-wrap" }, [
+      el("span", { class: "cmd-card-ico", html: icon(spec.icon) }),
+      el("h3", { class: "cmd-card-title", text: spec.title }),
+    ]);
+    if (spec.contextual && spec.isActive?.(s)) {
+      headLeft.appendChild(el("span", { class: "cmd-card-badge", text: spec.badge ?? "Activo" }));
+    }
+
+    const collapseBtn = el("button", {
+      class: "cmd-card-toggle",
+      type: "button",
+      title: collapsed ? "Expandir módulo" : "Colapsar módulo",
+      html: icon("chevron"),
+    });
+
+    const head = el("div", { class: "cmd-card-head" }, [headLeft, collapseBtn]);
+
+    const body = el("div", { class: "cmd-card-body" });
+
+    // Widgets modulares enriquecidos propios de cada dominio.
+    if (!isSearching) {
+      if (spec.id === "brush") body.appendChild(this.buildBrushHeaderWidget(s));
+      else if (spec.id === "brush-raster-presets") body.appendChild(this.buildRasterPresetsWidget(s));
+      else if (spec.id === "brush-response") body.appendChild(this.buildPressureCurveWidget(s));
+      else if (spec.id === "color") body.appendChild(this.buildColorWidget(s));
+      else if (spec.id === "symmetry") body.appendChild(this.buildSymmetryWidget(s));
+      else if (spec.id === "matter") body.appendChild(this.buildMatterWidget());
+    } else {
+      if (spec.id === "color") body.appendChild(this.buildColorWidget(s));
+      else if (spec.id === "brush-raster-presets") body.appendChild(this.buildRasterPresetsWidget(s));
+      else if (spec.id === "brush-response" && fuzzy(this.query.trim(), "curva presion pressure curve lapiz suave fuerte magma")) {
+        body.appendChild(this.buildPressureCurveWidget(s));
+      }
+    }
+
+    if (items.length > 0) {
+      const list = el("ul", { class: "cmd-card-list" });
+      for (const { cmd, hits } of items) {
+        const idx = this.filtered.length;
+        this.filtered.push(cmd);
+        const row = this.buildRow(cmd, hits, idx, isSearching);
+        this.rows.push(row);
+        list.appendChild(row);
+      }
+      body.appendChild(list);
+    }
+
+    const inner = el("div", { class: "cmd-card-inner" }, [head, body]);
+
+    // Piel orgánica animada (MateriaEdge) para cada tarjeta, como el mockup.
+    const edge = new MateriaEdge({ fill: "#161619", radius: 20, amplitude: 6.5, inset: 12, full: true });
+    edge.el.classList.add("cmd-card-skin");
+    this.cardEdges.push(edge);
+    if (this.open) edge.start();
+
+    const card = el("section", { class: "cmd-card", dataset: { module: spec.id } }, [edge.el, inner]);
+    if (spec.contextual && spec.isActive?.(s)) card.classList.add("is-contextual");
+    if (collapsed) card.classList.add("is-collapsed");
+
+    collapseBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (this.collapsedModules.has(spec.id)) {
+        this.collapsedModules.delete(spec.id);
+        card.classList.remove("is-collapsed");
+      } else {
+        this.collapsedModules.add(spec.id);
+        card.classList.add("is-collapsed");
+      }
+    });
+
+    return card;
+  }
+
+  /** Cabecera compacta iconográfica para el módulo Pincel (4 modos + accesos rápidos). */
+  private buildBrushHeaderWidget(s: EditorState): HTMLElement {
+    const modeRow = el("div", { class: "cmd-mode-strip", role: "group", aria: { label: "Modo de pincel" } });
+    for (const m of BRUSH_MODES) {
+      const active = s.tool === "brush" && s.brush.mode === m.mode;
+      const btn = el("button", {
+        class: `cmd-mode-btn${active ? " is-active" : ""}`,
+        type: "button",
+        title: `${m.label} (${m.key})`,
+        html: `${icon(m.icon)}<span>${m.label}</span>`,
+      });
+      btn.addEventListener("click", () => {
+        this.editor.setTool("brush");
+        this.editor.setBrush({ mode: m.mode });
+        this.refreshLive();
+      });
+      modeRow.appendChild(btn);
+    }
+    return modeRow;
+  }
+
+  /** Editor visual interactivo de la curva de presión (antes en el botón Avanzado). */
+  private buildPressureCurveWidget(s: EditorState): HTMLElement {
+    if (!this.pressureCurve) {
+      this.pressureCurve = new PressureCurveWidget(s.brush.pressureCurve, (curve) => {
+        this.editor.setBrush({ pressureCurve: curve });
+      });
+    } else {
+      this.pressureCurve.set(s.brush.pressureCurve);
+    }
+    return el("div", { class: "cmd-widget-block cmd-pcurve-block" }, [this.pressureCurve.el]);
+  }
+
+  /** Biblioteca dedicada de pinceles ráster (.abr / presets) en su propio panel modular. */
+  private buildRasterPresetsWidget(s: EditorState): HTMLElement {
+    const wrap = el("div", { class: "cmd-widget-block cmd-presets-only" });
+    const grid = el("div", { class: "cmd-preset-grid" });
+
+    if (s.rasterPresets.length === 0) {
+      grid.appendChild(el("span", { class: "cmd-widget-note", text: "Sin presets guardados — importa un .abr o guarda el pincel actual." }));
+    } else {
+      for (const p of s.rasterPresets) {
+        const active = p.id === s.rasterPresetId;
+        const img = el("img", { class: "cmd-preset-img" }) as HTMLImageElement;
+        if (p.thumb) img.src = p.thumb;
+        img.alt = p.name;
+        const btn = el("button", {
+          class: `cmd-preset-cell${active ? " is-active" : ""}`,
+          type: "button",
+          title: `${p.name} — clic para usar`,
+        }, [img, el("span", { class: "cmd-preset-name", text: p.name })]);
+        btn.addEventListener("click", () => {
+          this.editor.applyRasterPreset(p.id);
+          this.refreshLive();
+        });
+        grid.appendChild(btn);
+      }
+    }
+
+    const fileInput = el("input", { type: "file", style: { display: "none" } }) as HTMLInputElement;
+    fileInput.accept = ".abr,.json,application/json";
+    fileInput.addEventListener("change", () => {
+      const f = fileInput.files?.[0];
+      fileInput.value = "";
+      if (!f) return;
+      if (f.name.toLowerCase().endsWith(".abr")) {
+        void f.arrayBuffer().then((buf) => {
+          const n = this.editor.importAbrBuffer(buf, f.name.replace(/\.abr$/i, ""));
+          this.editor.status(n > 0 ? `${n} pincel(es) ABR importados` : `No se pudo importar ${f.name}`);
+          this.refreshLive();
+        });
+      } else {
+        void f.text().then((txt) => {
+          const n = this.editor.importRasterPresetsJson(txt);
+          this.editor.status(n > 0 ? `${n} pincel(es) cargados` : "JSON de pinceles inválido");
+          this.refreshLive();
+        });
+      }
+    });
+
+    const actions = el("div", { class: "cmd-widget-actions" }, [
+      el("button", {
+        class: "cmd-mini-btn",
+        type: "button",
+        text: "Importar .abr",
+        on: { click: () => fileInput.click() },
+      }),
+      el("button", {
+        class: "cmd-mini-btn",
+        type: "button",
+        text: "Exportar .json",
+        on: {
+          click: () => {
+            const json = this.editor.exportRasterPresetsJson();
+            const blob = new Blob([json], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const a = el("a", {}) as HTMLAnchorElement;
+            a.href = url;
+            a.download = "pinceles.drawi.json";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          },
+        },
+      }),
+      el("button", {
+        class: "cmd-mini-btn",
+        type: "button",
+        text: "Guardar actual",
+        on: {
+          click: () => {
+            this.editor.addCurrentAsPreset();
+            this.refreshLive();
+          },
+        },
+      }),
+    ]);
+
+    wrap.append(grid, actions, fileInput);
+    return wrap;
+  }
+
+  /** Módulo compacto de Color: primario/secundario, Rueda, HSV picker, paletas y recientes. */
+  private buildColorWidget(s: EditorState): HTMLElement {
+    const wrap = el("div", { class: "cmd-widget-block cmd-color-widget" });
+
+    const prim = el("span", { class: "cmd-swatch-prim", title: "Color primario" });
+    prim.style.background = s.color;
+    const sec = el("button", {
+      class: "cmd-swatch-sec",
+      type: "button",
+      title: "Color secundario · clic para intercambiar (X)",
+      on: {
+        click: () => {
+          this.editor.swapColors();
+          this.refreshLive();
+        },
+      },
+    });
+    sec.style.background = s.secondaryColor;
+
+    const topRow = el("div", { class: "cmd-color-top" }, [
+      el("div", { class: "cmd-swatch-pair" }, [sec, prim]),
+      el("button", {
+        class: "cmd-mini-btn",
+        type: "button",
+        title: "Intercambiar primario ⇄ secundario (X)",
+        html: `${icon("swap")}<span>Invertir</span>`,
+        on: {
+          click: () => {
+            this.editor.swapColors();
+            this.refreshLive();
+          },
+        },
+      }),
+      el("button", {
+        class: "cmd-mini-btn",
+        type: "button",
+        title: "Abrir rueda de color flotante (R)",
+        html: `${icon("wheel")}<span>Rueda</span>`,
+        on: {
+          click: () => {
+            this.hide();
+            this.hooks.toggleWheel();
+          },
+        },
+      }),
+    ]);
+
+    if (!this.colorPicker) {
+      this.colorPicker = new ColorPicker(s.color, (hex) => {
+        this.editor.setColor(hex);
+        prim.style.background = hex;
+      });
+    } else {
+      this.colorPicker.set(s.color);
+    }
+
+    // Selector de paleta + muestras
+    const palTabs = el("div", { class: "cmd-pal-tabs" });
+    DEFAULT_PALETTES.forEach((p, idx) => {
+      const b = el("button", {
+        class: `cmd-pal-tab${idx === s.paletteIndex ? " is-active" : ""}`,
+        type: "button",
+        text: p.name,
+        on: {
+          click: () => {
+            this.editor.setPalette(idx);
+            this.refreshLive();
+          },
+        },
+      });
+      palTabs.appendChild(b);
+    });
+
+    const swGrid = el("div", { class: "cmd-swatches" });
+    for (const hex of s.palette.colors) {
+      const sw = el("button", {
+        class: `cmd-sw${hex.toLowerCase() === s.color.toLowerCase() ? " is-active" : ""}`,
+        type: "button",
+        title: hex,
+        on: {
+          click: () => {
+            this.editor.setColor(hex);
+            this.colorPicker?.set(hex);
+            prim.style.background = hex;
+          },
+        },
+      });
+      sw.style.background = hex;
+      swGrid.appendChild(sw);
+    }
+
+    wrap.append(topRow, this.colorPicker.el, palTabs, swGrid);
+
+    if (s.recentColors.length > 0) {
+      const recGrid = el("div", { class: "cmd-swatches cmd-swatches-recent" });
+      for (const hex of s.recentColors.slice(0, 10)) {
+        const sw = el("button", {
+          class: "cmd-sw",
+          type: "button",
+          title: `Reciente ${hex}`,
+          on: {
+            click: () => {
+              this.editor.setColor(hex);
+              this.colorPicker?.set(hex);
+              prim.style.background = hex;
+            },
+          },
+        });
+        sw.style.background = hex;
+        recGrid.appendChild(sw);
+      }
+      wrap.appendChild(recGrid);
+    }
+
+    return wrap;
+  }
+
+  /** Presets rápidos de ángulo y rotación dentro del módulo Simetría. */
+  private buildSymmetryWidget(s: EditorState): HTMLElement {
+    const curDeg = Math.round((s.symmetry.angle * 180) / Math.PI);
+    const wrap = el("div", { class: "cmd-widget-block" });
+    const angles = el("div", { class: "cmd-widget-actions" }, [
+      ...[0, 45, 90].map((deg) =>
+        el("button", {
+          class: `cmd-mini-btn${curDeg === deg ? " is-active" : ""}`,
+          type: "button",
+          text: `${deg}°`,
+          on: {
+            click: () => {
+              this.editor.setSymmetry({ angle: (deg * Math.PI) / 180 });
+              this.refreshLive();
+            },
+          },
+        }),
+      ),
+      el("button", { class: "cmd-mini-btn", type: "button", text: "90° ↻", on: { click: () => this.editor.rotateContent(90) } }),
+      el("button", { class: "cmd-mini-btn", type: "button", text: "90° ↺", on: { click: () => this.editor.rotateContent(-90) } }),
+      el("button", { class: "cmd-mini-btn", type: "button", text: "Flip H", on: { click: () => this.editor.flipContentHorizontal() } }),
+      el("button", { class: "cmd-mini-btn", type: "button", text: "Flip V", on: { click: () => this.editor.flipContentVertical() } }),
+    ]);
+    wrap.appendChild(angles);
+    return wrap;
+  }
+
+  /** Acceso rápido a Hornear a tinta en el módulo Materia. */
+  private buildMatterWidget(): HTMLElement {
+    return el("div", { class: "cmd-widget-block" }, [
+      el("div", { class: "cmd-widget-actions" }, [
+        el("button", {
+          class: "cmd-mini-btn",
+          type: "button",
+          title: "Convierte el contorno fundido en trazos editables",
+          html: `${icon("bake")}<span>Hornear a tinta</span>`,
+          on: { click: () => this.editor.bakeMatter() },
+        }),
+      ]),
+    ]);
+  }
+
+  private buildRow(cmd: Command, hits: number[], idx: number, isSearching: boolean): HTMLElement {
+    const row = el("li", { class: "cmd-row", role: "option" });
+
+    // Si el control numérico tiene dynamicToggle (Tamaño, Opacidad, Flujo), mostramos el
+    // icono interactivo de presión al frente; si no, el icono normal de la orden.
+    if (cmd.edit?.kind === "number" && cmd.edit.dynamicToggle) {
+      const dt = cmd.edit.dynamicToggle;
+      const dynBtn = el("button", {
+        class: "cmd-dyn-btn",
+        type: "button",
+        title: dt.title ?? "Activar dinámica por presión",
+        html: icon("brush"),
+      });
+      const syncDyn = (): void => {
+        const on = dt.get();
+        setClass(dynBtn, "is-on", on);
+        dynBtn.setAttribute("aria-pressed", String(on));
+      };
+      syncDyn();
+      dynBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      dynBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        dt.set(!dt.get());
+        syncDyn();
+      });
+      row.appendChild(dynBtn);
+    } else {
+      row.appendChild(el("span", { class: "cmd-ico", html: cmd.icon ? icon(cmd.icon) : "" }));
+    }
+
+    row.appendChild(this.renderMain(cmd, hits, isSearching));
+
+    const editEl = this.renderEdit(cmd, row);
+    if (editEl) row.appendChild(editEl);
+
+    row.appendChild(this.renderActions(cmd));
+
+    setClass(row, "is-on", cmd.on);
+    setClass(row, "is-disabled", cmd.disabled);
+    if (isSearching && hits.length > 0) row.classList.add("is-match");
+
+    row.addEventListener("pointermove", () => {
+      if (this.activeIndex !== idx) this.setActive(idx, false);
+    });
+    row.addEventListener("click", () => {
+      this.setActive(idx, false);
+      this.runActive();
+    });
+
+    return row;
+  }
+
+  private renderMain(cmd: Command, hits: number[], isSearching: boolean): HTMLElement {
+    const kids: HTMLElement[] = [this.renderLabel(cmd.label, hits)];
+    // Mostramos la sub-ruta cuando hay subgrupo (p. ej. Física, Acabado) o en búsqueda.
+    const subTrail = isSearching ? cmd.trail : cmd.trail.slice(1);
+    if (subTrail.length > 0) {
+      kids.push(el("span", { class: "cmd-trail", text: subTrail.join(" › ") }));
     }
     return el("span", { class: "cmd-main" }, kids);
   }
 
-  /**
-   * Botones a la derecha de la fila. "Abrir en panel" aparece si la opción vive
-   * en el dock; "Crear chip" si es alcanzable en el radial ahora mismo. Detienen
-   * la propagación para no disparar la acción primaria de la fila.
-   */
   private renderActions(cmd: Command): HTMLElement {
     const acts = el("span", { class: "cmd-actions" });
     if (cmd.dockTab) {
-      acts.appendChild(this.actionBtn("panel", "Abrir en el panel", () => {
+      acts.appendChild(this.actionBtn("panel", "Abrir en el panel lateral", () => {
         this.hide();
         this.ports.openPanel(cmd.dockTab!, cmd.id);
       }));
@@ -464,7 +1046,6 @@ export class CommandPalette {
     return acts;
   }
 
-  /** Un botón de acción de fila (icono + tooltip) que no propaga el clic. */
   private actionBtn(iconName: string, title: string, onClick: () => void): HTMLElement {
     const btn = el("button", { class: "cmd-act", type: "button", title, html: icon(iconName) });
     btn.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -475,7 +1056,6 @@ export class CommandPalette {
     return btn;
   }
 
-  /** Etiqueta con las letras acertadas envueltas en &lt;mark&gt; para resaltarlas. */
   private renderLabel(label: string, hits: number[]): HTMLElement {
     const span = el("span", { class: "cmd-label" });
     if (hits.length === 0) {
@@ -490,98 +1070,41 @@ export class CommandPalette {
     return span;
   }
 
-  private setActive(i: number): void {
+  private setActive(i: number, scroll = true): void {
     const n = this.filtered.length;
     if (n === 0) {
       this.activeIndex = -1;
       return;
     }
-    this.activeIndex = ((i % n) + n) % n; // envuelve arriba/abajo
+    this.activeIndex = ((i % n) + n) % n;
     this.rows.forEach((r, idx) => setClass(r, "is-active", idx === this.activeIndex));
-    this.rows[this.activeIndex]?.scrollIntoView({ block: "nearest" });
-    // Recordar la fila resaltada para restaurarla al reabrir.
-    this.lastActiveId = this.filtered[this.activeIndex]?.id ?? null;
-  }
-
-  /**
-   * Restaura la fila resaltada la última vez (por id) si sigue en la lista
-   * filtrada; si no, deja la mejor coincidencia (índice 0, ya fijado por
-   * renderResults). Solo se usa al abrir; escribir vuelve a fijar la 0.
-   */
-  private restoreActive(id: string | null): void {
-    if (!id) return;
-    const i = this.filtered.findIndex((c) => c.id === id);
-    if (i >= 0) this.setActive(i);
-  }
-
-  /** Lee el estado guardado del buscador (consulta + fila). Tolera su ausencia. */
-  private readState(): { q: string; id: string | null } {
-    try {
-      const raw = window.localStorage.getItem(CommandPalette.STATE_KEY);
-      if (raw) {
-        const o = JSON.parse(raw) as { q?: unknown; id?: unknown };
-        return {
-          q: typeof o.q === "string" ? o.q : "",
-          id: typeof o.id === "string" ? o.id : null,
-        };
-      }
-    } catch {
-      // Sin almacenamiento (modo privado) o JSON corrupto: se empieza en limpio.
-    }
-    return { q: "", id: null };
-  }
-
-  /** Persiste dónde se quedó el buscador para la próxima vez que se abra. */
-  private saveState(): void {
-    try {
-      window.localStorage.setItem(
-        CommandPalette.STATE_KEY,
-        JSON.stringify({ q: this.query, id: this.lastActiveId }),
-      );
-    } catch {
-      // Sin almacenamiento: el recuerdo sigue vivo durante la sesión (en memoria).
-    }
+    if (scroll) this.rows[this.activeIndex]?.scrollIntoView({ block: "nearest" });
   }
 
   private runActive(): void {
     const cmd = this.filtered[this.activeIndex];
     if (!cmd || cmd.disabled) return;
-    // Cerrar primero (arranca la salida por partículas) y luego actuar: si la
-    // orden abre otro panel o diálogo, el paletón ya está saliendo de escena.
+    // Si es un toggle contextual, alternamos sin cerrar para ver aparecer su módulo.
+    if (cmd.kind === "toggle" && CONTEXT_SWITCH_IDS.has(cmd.id)) {
+      cmd.run?.();
+      this.refreshLive();
+      return;
+    }
     this.hide();
-    this.activatePrimary(cmd);
-  }
-
-  /**
-   * Acción primaria de una orden (Enter o clic en la fila): si tiene acción
-   * propia (herramienta, toggle, modo, comando), se ejecuta; si no, se abre en su
-   * panel del dock; y si tampoco, nace como chip. Así Enter siempre "hace algo"
-   * sensato con la opción elegida.
-   */
-  private activatePrimary(cmd: Command): void {
     if (cmd.run) cmd.run();
     else if (cmd.dockTab) this.ports.openPanel(cmd.dockTab, cmd.id);
     else if (cmd.radialPath) this.ports.spawnChip(cmd.radialPath, cmd.id);
   }
 
-  /**
-   * Control editable EN LÍNEA de la fila, si la orden trae uno (número,
-   * interruptor o elección). Deja ajustar el valor sin ir al panel: mueve los
-   * `set` reales del esquema, así el cambio se refleja en el dock y el radial.
-   * El valor se ve siempre (para escanear los ajustes de un vistazo); los mandos
-   * se realzan al pasar por encima o con la fila activa (como los botones). Los
-   * mandos DETIENEN la propagación para no disparar la acción primaria de la fila.
-   */
   private renderEdit(cmd: Command, row: HTMLElement): HTMLElement | null {
     const e = cmd.edit;
     if (!e || cmd.disabled) return null;
-    if (e.kind === "toggle") return this.renderToggleEdit(e, row);
+    if (e.kind === "toggle") return this.renderToggleEdit(cmd.id, e, row);
     if (e.kind === "number") return this.renderNumberEdit(e);
     return this.renderChoiceEdit(e);
   }
 
-  /** Interruptor en línea: un botón-pastilla que refleja y alterna el estado. */
-  private renderToggleEdit(e: Extract<CommandEdit, { kind: "toggle" }>, row: HTMLElement): HTMLElement {
+  private renderToggleEdit(cmdId: string, e: Extract<CommandEdit, { kind: "toggle" }>, row: HTMLElement): HTMLElement {
     const pill = el("button", {
       class: "cmd-edit cmd-toggle",
       type: "button",
@@ -599,17 +1122,11 @@ export class CommandPalette {
       ev.stopPropagation();
       e.set(!e.get());
       sync();
+      if (CONTEXT_SWITCH_IDS.has(cmdId)) this.refreshLive();
     });
     return pill;
   }
 
-  /**
-   * Número en línea: deslizador + lectura del valor entre botones − / +. El
-   * deslizador replica la curva `gamma` del dock (misma sensación) y los botones
-   * saltan por el `step` del esquema; ambos escriben por el mismo `set`. Todo el
-   * grupo detiene la propagación para no disparar la acción primaria de la fila
-   * (ni cerrar el paletón al arrastrar).
-   */
   private renderNumberEdit(e: Extract<CommandEdit, { kind: "number" }>): HTMLElement {
     const RES = 1000;
     const gamma = e.gamma > 0 ? e.gamma : 1;
@@ -629,7 +1146,7 @@ export class CommandPalette {
     const dec = el("button", { class: "cmd-num-btn", type: "button", title: "Menos", html: icon("minus") });
     const range = el("input", { class: "cmd-num-range", type: "range", min: 0, max: RES, step: 1 }) as HTMLInputElement;
     const readout = el("span", { class: "cmd-num-val" });
-    const inc = el("button", { class: "cmd-num-btn", type: "button", title: "Mas", html: icon("plus") });
+    const inc = el("button", { class: "cmd-num-btn", type: "button", title: "Más", html: icon("plus") });
 
     const paint = (v: number): void => {
       range.style.setProperty("--fill", `${(toSlider(v) / RES) * 100}%`);
@@ -660,14 +1177,11 @@ export class CommandPalette {
     });
 
     const wrap = el("span", { class: "cmd-edit cmd-num" }, [dec, range, readout, inc]);
-    // Un solo guardián para todo el grupo: ni el clic ni el arrastre llegan a la
-    // fila (que abriría la acción y cerraría el paletón).
     wrap.addEventListener("pointerdown", (ev) => ev.stopPropagation());
     wrap.addEventListener("click", (ev) => ev.stopPropagation());
     return wrap;
   }
 
-  /** Elección en línea: un chip con la opción actual; al pulsarlo avanza (con vuelta). */
   private renderChoiceEdit(e: Extract<CommandEdit, { kind: "choice" }>): HTMLElement {
     const chip = el("button", { class: "cmd-edit cmd-choice", type: "button", title: "Cambiar" });
     const sync = (): void => {
@@ -685,42 +1199,4 @@ export class CommandPalette {
     });
     return chip;
   }
-
-  /** Activa/desactiva la cascada del contenido (clase en el contenedor raíz). */
-  private setRevealed(on: boolean): void {
-    this.dialog.classList.toggle("is-revealed", on);
-  }
-
-  /**
-   * Escalona la entrada de las filas al abrir: cada una sube y aparece con un
-   * pequeño retardo (--row) mientras el cuadro se forma, para que la lista "cuaje"
-   * de arriba abajo en vez de plantarse entera. Solo al abrir; escribir la cancela
-   * (renderResults quita la clase) para que el filtrado sea instantáneo.
-   */
-  private playRowCascade(): void {
-    window.clearTimeout(this.rowCascadeTimer);
-    this.results.classList.add("is-entering");
-    const last = this.rows.length - 1;
-    const ms = 360 + Math.min(last, 10) * 26;
-    this.rowCascadeTimer = window.setTimeout(() => {
-      this.results.classList.remove("is-entering");
-    }, ms);
-  }
-
-  /**
-   * Centra las partículas en el diálogo. El núcleo es REDONDO (no rectangular): la
-   * masa nace como un blob en el centro, igual que el menú radial, y es el cuadro
-   * el que al crecer llena los bordes. Por eso NO se le pasa `setRect`: un
-   * rectángulo con gotas por el perímetro daba el remolino que el usuario no quería.
-   */
-  private syncFxToDialog(): void {
-    const r = this.dialog.getBoundingClientRect();
-    if (r.width > 0) {
-      this.fx.center(r.left + r.width / 2, r.top + r.height / 2);
-    } else {
-      this.fx.center(window.innerWidth / 2, window.innerHeight / 2);
-    }
-  }
-
-
 }

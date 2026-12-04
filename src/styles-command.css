@@ -1,177 +1,213 @@
 /* ==========================================================================
-   Paletón de órdenes (Ctrl/Cmd+K).
+   Super-panel modular con buscador (Tab / Ctrl+K).
 
-   Un cuadro flotante para buscar herramientas y acciones escribiendo. Comparte
-   la entrada/salida del panel de ayuda (partículas MateriaFx + piel ondulante
-   MateriaEdge), así que su CSS es hermano del de `.help-*`: mismos tiempos,
-   mismas curvas, misma cascada. La lógica vive en `ui/command-palette.ts`.
+   Ocupa la pantalla dejando márgenes respirables, con buscador fijo arriba y
+   un tablero infinito scrollable de tarjetas modulares envueltas en la piel
+   orgánica animada (`MateriaEdge`). La lógica vive en `ui/command-palette.ts`.
    ========================================================================== */
 
 .cmd-overlay {
   position: fixed;
   inset: 0;
   z-index: 90;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-}
-
-/* Fondo (oscurecido + desenfoque) en un pseudo-elemento propio, para desvanecerlo
-   con transición sin tocar la opacidad de las partículas ni del cuadro. */
-.cmd-overlay::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: rgba(5, 7, 10, 0.5);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 20px 34px 64px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  background: rgba(7, 8, 12, 0.72);
   opacity: 0;
-  transition: opacity 0.32s ease;
-  pointer-events: none;
+  transition: opacity 0.18s ease;
 }
 
-/* El fondo entra CON RETARDO (~0.5s), no de inmediato: durante el gather no debe
-   haber oscurecido: si lo hay, las gotas negras (#161619) viajan sobre un fondo
-   oscuro y se pierden —solo se veía el núcleo central—. El menú radial no tiene
-   fondo y por eso sus partículas se ven llegar de los lados; aquí replicamos eso
-   dejando el lienzo despejado mientras las gotas convergen, y solo después (cuando
-   el círculo se abre y aparece el cuadro) oscurecemos el fondo. Al cerrar (quitar
-   is-visible) se usa la transición base, sin retardo, así el fondo se va enseguida. */
-.cmd-overlay.is-visible::before {
+.cmd-overlay::-webkit-scrollbar {
+  display: none;
+}
+
+.cmd-overlay.is-visible {
   opacity: 1;
-  transition: opacity 0.42s ease 0.5s;
 }
 
-/* El cuadro flota: la piel (MateriaEdge) dibuja su relleno ondulante y el
-   contenido va nítido por encima. Entra y sale como el panel de ayuda: las
-   partículas lo forman/deshacen y estas transiciones hacen el relevo. */
-.cmd-dialog {
-  position: relative;
-  width: min(600px, 100%);
-  /* Más bajo que ancho: un rectángulo apaisado. Se centra en la página (overlay
-     place-items:center). */
-  max-height: min(46vh, 360px);
+.cmd-shell {
+  width: min(1440px, 100%);
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
   overflow: visible;
-  transform-origin: 50% 50%;
-  opacity: 1;
-  transform: scale(1);
-  /* La masa de partículas ya ha crecido hasta cubrir el cuadro (fase bloom); la
-     caja solo hace un CROSSFADE suave sobre esa masa, entrando casi a tamaño real
-     (un pelín más pequeña) para que el relevo partículas→caja sea imperceptible y
-     no un segundo crecimiento encima del de las gotas. */
-  transition:
-    opacity 0.26s ease,
-    transform 0.3s cubic-bezier(0.2, 1, 0.3, 1);
-  will-change: transform, opacity;
 }
 
-/* Mientras la masa se junta y luego se expande (bloom) hasta cubrir el cuadro, la
-   caja espera invisible y casi a tamaño real, lista para revelarse encima de la
-   masa con un crossfade —no con un segundo crecimiento—. transition:none fija el
-   estado al instante; al quitar la clase, la transición base la funde. */
-.cmd-dialog.is-forming {
-  opacity: 0;
-  transform: scale(0.985);
-  transition: none;
-}
-
-/* Al cerrar, la caja se encoge de vuelta hacia el centro y se funde mientras las
-   gotas se dispersan: sale como entró, colapsando a un punto. */
-.cmd-dialog.is-closing {
-  opacity: 0;
-  transform: scale(0.24);
-  transition:
-    opacity 0.22s ease,
-    transform 0.26s cubic-bezier(0.4, 0, 0.7, 0.2);
-}
-
-/* Piel: SVG vectorial que cubre el cuadro y ondula en sus cuatro bordes. Va
-   detrás del contenido; overflow visible para que los picos asomen fuera. Mismo
-   negro que el dock, los paneles laterales y el menú radial. */
-.cmd-skin {
+/* Piel orgánica (MateriaEdge) compartida por la barra superior y cada tarjeta. */
+.cmd-card-skin {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   overflow: visible;
   z-index: 0;
-  filter: drop-shadow(0 12px 34px rgba(0, 0, 0, 0.5));
+  pointer-events: none;
+  filter: drop-shadow(0 10px 26px rgba(0, 0, 0, 0.48));
 }
 
-/* Contenido nítido, por encima de la piel. El padding generoso deja respirar el
-   contenido lejos del borde ondulante: el relleno vivo (inset 16 + amplitud 9)
-   entra hasta ~25px, así que el contenido arranca más adentro para no rozarlo. */
-.cmd-content {
+/* ------------------------------------------------------ barra superior fija */
+
+.cmd-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.cmd-topbar-inner {
   position: relative;
   z-index: 1;
   display: flex;
-  flex-direction: column;
-  max-height: min(46vh, 360px);
-  padding: 24px 30px 26px;
-}
-
-/* Cascada de bloques (cabecera y lista): arrancan un pelín abajo, transparentes y
-   desenfocados, y suben a su sitio con un leve escalonado (--i) al recibir
-   .is-revealed —en el relevo de las partículas—, como el panel de atajos. Así el
-   cuadro "cuaja" en vez de aparecer entero de golpe; el blur da el enfoque. */
-.cmd-rise {
-  opacity: 0;
-  transform: translateY(9px);
-  filter: blur(4px);
-  transition:
-    opacity 0.3s ease,
-    transform 0.38s cubic-bezier(0.16, 1, 0.3, 1),
-    filter 0.3s ease;
-  transition-delay: calc(var(--i, 0) * 40ms);
-}
-
-.cmd-dialog.is-revealed .cmd-rise {
-  opacity: 1;
-  transform: none;
-  filter: none;
-}
-
-/* Al cerrar, el contenido se va rápido y a la vez: el cuadro debe quedar vacío
-   antes de desintegrarse. */
-.cmd-dialog:not(.is-revealed) .cmd-rise {
-  transition-duration: 0.16s, 0.16s, 0.16s;
-  transition-delay: 0s;
-}
-
-/* ------------------------------------------------------------- cabecera (buscar) */
-
-.cmd-head {
-  display: flex;
   align-items: center;
   gap: 10px;
-  padding: 2px 2px 14px;
-  border-bottom: 1px solid var(--line-soft);
+  padding: 15px 22px;
+  flex-wrap: wrap;
 }
 
 .cmd-search-ico {
   display: inline-flex;
-  color: var(--muted);
+  color: var(--accent);
   flex: 0 0 auto;
 }
 
 .cmd-search-ico svg {
-  width: 19px;
-  height: 19px;
+  width: 18px;
+  height: 18px;
 }
 
 .cmd-input {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 220px;
+  min-width: 140px;
   background: transparent;
   border: none;
   outline: none;
   color: var(--text);
-  font: 500 16px/1.4 var(--font);
+  font: 500 15px/1.35 var(--font);
   letter-spacing: 0.01em;
 }
 
 .cmd-input::placeholder {
   color: var(--muted-2);
+}
+
+.cmd-clear-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.cmd-clear-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.cmd-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text);
+}
+
+.cmd-count {
+  font: 600 11px/1 var(--mono);
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 4px 8px;
+  border-radius: 999px;
+}
+
+/* Barra iconográfica compacta de Selección + 4 modos de pincel */
+.cmd-quick-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+}
+
+.cmd-qsep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.12);
+  margin: 0 2px;
+}
+
+.cmd-qbtn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.62);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.cmd-qbtn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.cmd-qbtn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.cmd-qbtn.is-active {
+  background: #35618c;
+  border-color: #5a9fd4;
+  color: #fff;
+}
+
+/* Accesos rápidos a paneles flotantes (Avanzado, Rueda, Diag) */
+.cmd-quick-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cmd-qpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.78);
+  font: 500 11.5px/1 var(--font);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.cmd-qpill svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cmd-qpill:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #fff;
 }
 
 .cmd-hint {
@@ -182,195 +218,475 @@
   color: var(--muted-2);
   font: 500 10.5px/1 var(--mono);
   letter-spacing: 0.04em;
-  padding: 3px 6px;
+  padding: 4px 7px;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: 6px;
   background: rgba(255, 255, 255, 0.03);
 }
 
 .cmd-hint svg {
+  width: 12px;
+  height: 12px;
+}
+
+.cmd-close-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.58);
+  cursor: pointer;
+}
+
+.cmd-close-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.cmd-close-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+}
+
+/* ------------------------------------------------- tablero modular masonry */
+
+.cmd-board {
+  display: flex;
+  align-items: flex-start;
+  gap: 22px;
+  overflow: visible;
+  padding: 4px 0 28px;
+}
+
+.cmd-masonry-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  overflow: visible;
+}
+
+/* ----------------------------------------------------------- tarjeta modular */
+
+.cmd-card {
+  position: relative;
+  overflow: visible;
+}
+
+.cmd-card-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 19px 22px 21px;
+}
+
+.cmd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.cmd-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cmd-card-ico {
+  display: inline-flex;
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+
+.cmd-card-ico svg {
+  width: 16px;
+  height: 16px;
+}
+
+.cmd-card-title {
+  margin: 0;
+  font: 700 11.5px/1 var(--font);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.cmd-card-badge {
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #8cc9ff;
+  background: rgba(90, 159, 212, 0.2);
+  border: 1px solid rgba(90, 159, 212, 0.45);
+  padding: 3px 6px;
+  border-radius: 999px;
+}
+
+.cmd-card-toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.48);
+  cursor: pointer;
+  transition: transform 0.16s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.cmd-card-toggle svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cmd-card-toggle:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.cmd-card.is-collapsed .cmd-card-toggle {
+  transform: rotate(-90deg);
+}
+
+.cmd-card.is-collapsed .cmd-card-body {
+  display: none;
+}
+
+.cmd-card.is-collapsed .cmd-card-head {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.cmd-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ------------------------------------------- widgets compactos en tarjetas */
+
+.cmd-mode-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 9px;
+}
+
+.cmd-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  font: 500 11px/1 var(--font);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.cmd-mode-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.cmd-mode-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.cmd-mode-btn.is-active {
+  background: #35618c;
+  border-color: #5a9fd4;
+  color: #fff;
+}
+
+.cmd-widget-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.cmd-widget-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cmd-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.8);
+  font: 500 11px/1 var(--font);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.cmd-mini-btn svg {
   width: 13px;
   height: 13px;
 }
 
-/* ------------------------------------------------------------- emblema (esquina)
-
-   Tres círculos de materia negra asomando por la esquina superior derecha, con el
-   mismo lenguaje del núcleo del menú radial: negro pleno #161619 y ondulado lento
-   del borde (@keyframes materia-blob, compartido en styles-fx.css). Además cada
-   uno DERIVA suave y "al azar" con su propia curva, para que la marca respire. El
-   grande lleva el logo (icono de relleno, sustituible); al ir dentro del círculo,
-   el logo hereda la deriva y queda centrado y nítido. Decorativo (aria-hidden). */
-.cmd-brand {
-  position: absolute;
-  top: -72px;
-  right: 24px;
-  width: 150px;
-  height: 92px;
-  z-index: 2;
-  pointer-events: none;
+.cmd-mini-btn:hover,
+.cmd-mini-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #fff;
 }
 
-.cmd-brand-dot,
-.cmd-brand-core {
-  position: absolute;
-  background: #161619;
-  border-radius: 50%;
-  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.45);
+.cmd-widget-note {
+  font-size: 11px;
+  color: var(--muted);
 }
 
-/* Círculo grande (el doble): logo dentro, ondulado (materia-blob) + deriva propia.
-   Va centrado; los dos satélites lo flanquean, uno a cada lado. */
-.cmd-brand-core {
-  width: 68px;
-  height: 68px;
-  right: 41px;
-  top: 12px;
+/* Presets ráster en su propio panel dedicado (sin scrollbar interno que corte) */
+.cmd-presets-only {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.cmd-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.cmd-pcurve-block {
+  padding-bottom: 10px;
+}
+
+.cmd-pcurve-block .pcurve {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.cmd-preset-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.cmd-preset-cell.is-active,
+.cmd-preset-cell:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.cmd-preset-img {
+  width: 100%;
+  height: 36px;
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.cmd-preset-name {
+  display: block;
+  width: 100%;
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.68);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 3px;
+  text-align: center;
+}
+
+/* Color widget compacto */
+.cmd-color-top {
   display: flex;
   align-items: center;
-  justify-content: center;
-  overflow: visible;
-  animation:
-    materia-blob 8s ease-in-out infinite,
-    cmd-drift-core 11s ease-in-out infinite;
+  gap: 8px;
 }
 
-.cmd-brand-logo {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  color: rgba(255, 255, 255, 0.92);
+.cmd-swatch-pair {
+  position: relative;
+  width: 34px;
+  height: 28px;
+  flex: 0 0 auto;
 }
 
-.cmd-brand-logo svg {
-  width: 100%;
-  height: 100%;
+.cmd-swatch-prim,
+.cmd-swatch-sec {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  padding: 0;
 }
 
-/* Dos satélites, uno a cada lado del grande, a alturas distintas para que la
-   composición no quede en línea recta: el izquierdo un poco más grande y ARRIBA,
-   el derecho más pequeño y ABAJO. Cada uno con su ondulado y su deriva. */
-.cmd-brand-a {
-  width: 18px;
-  height: 18px;
-  right: 118px;
-  top: 58px;
-  animation:
-    materia-blob 9s ease-in-out infinite,
-    cmd-drift-a 9s ease-in-out infinite;
+.cmd-swatch-prim {
+  top: 0;
+  left: 0;
+  z-index: 2;
 }
 
-.cmd-brand-b {
-  width: 11px;
-  height: 11px;
-  right: 16px;
-  top: 62px;
-  animation:
-    materia-blob 7s ease-in-out infinite,
-    cmd-drift-b 13s ease-in-out infinite;
+.cmd-swatch-sec {
+  bottom: 0;
+  right: 0;
+  z-index: 1;
+  cursor: pointer;
 }
 
-/* Derivas: recorridos cortos (±unos px) con varios puntos, curva suave y duraciones
-   dispares para que se sientan orgánicas y no sincronizadas. */
-@keyframes cmd-drift-core {
-  0% { transform: translate(0, 0); }
-  25% { transform: translate(-3px, 2px); }
-  50% { transform: translate(2px, -3px); }
-  75% { transform: translate(3px, 1px); }
-  100% { transform: translate(0, 0); }
+.cmd-pal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
-@keyframes cmd-drift-a {
-  0% { transform: translate(0, 0); }
-  20% { transform: translate(4px, -3px); }
-  55% { transform: translate(-3px, -5px); }
-  80% { transform: translate(2px, 3px); }
-  100% { transform: translate(0, 0); }
-}
-
-@keyframes cmd-drift-b {
-  0% { transform: translate(0, 0); }
-  30% { transform: translate(-4px, 3px); }
-  60% { transform: translate(3px, 4px); }
-  85% { transform: translate(-2px, -3px); }
-  100% { transform: translate(0, 0); }
-}
-
-/* ------------------------------------------------------------- resultados */
-
-.cmd-results {
-  list-style: none;
-  margin: 10px 0 0;
-  padding: 0 2px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: #3a3a42 transparent;
-}
-
-.cmd-results::-webkit-scrollbar {
-  width: 10px;
-}
-
-.cmd-results::-webkit-scrollbar-thumb {
-  background: #3a3a42;
+.cmd-pal-tab {
+  padding: 3px 7px;
   border-radius: 6px;
-  border: 3px solid #161619;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font: 500 10.5px/1.2 var(--font);
+  cursor: pointer;
+}
+
+.cmd-pal-tab.is-active,
+.cmd-pal-tab:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.cmd-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(22px, 1fr));
+  gap: 5px;
+}
+
+.cmd-sw {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  padding: 0;
+}
+
+.cmd-sw.is-active,
+.cmd-sw:hover {
+  border-color: #fff;
+  transform: scale(1.08);
+}
+
+/* ----------------------------------------------------- lista de controles */
+
+.cmd-card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .cmd-row {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 9px 11px;
-  border-radius: 8px;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
   cursor: pointer;
   color: var(--text);
-  /* Solo el fondo transiciona: al mover con las flechas el resaltado no arrastra. */
-  transition: background-color 0.12s ease;
+  transition: background-color 0.1s ease;
+}
+
+.cmd-row:hover {
+  background: rgba(255, 255, 255, 0.045);
 }
 
 .cmd-row.is-active {
   background: var(--accent-soft);
 }
 
-/* Cascada fila a fila al abrir: la lista lleva .is-entering y cada fila entra con
-   un retardo según su índice (--row), así los resultados "caen" de arriba abajo en
-   vez de plantarse. `backwards` mantiene el estado inicial durante el retardo. Solo
-   al abrir: escribir quita .is-entering (renderResults) y el filtrado es al vuelo. */
-.cmd-results.is-entering .cmd-row {
-  animation: cmd-row-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards;
-  animation-delay: calc(var(--row, 0) * 20ms);
-}
-
-@keyframes cmd-row-in {
-  from {
-    opacity: 0;
-    transform: translateY(7px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+.cmd-row.is-match {
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .cmd-ico {
   display: inline-flex;
   flex: 0 0 auto;
   color: var(--muted);
+  width: 18px;
+  justify-content: center;
 }
 
 .cmd-ico svg {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
 }
 
 .cmd-row.is-active .cmd-ico {
   color: var(--accent);
 }
 
-/* Bloque central: etiqueta arriba, ruta debajo. Ocupa el espacio libre entre el
-   icono y los botones; min-width:0 deja que la elipsis recorte sin empujar. */
+/* Botón interactivo de presión/dinámica delante de Tamaño, Opacidad, Flujo */
+.cmd-dyn-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.cmd-dyn-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.cmd-dyn-btn.is-on {
+  background: rgba(90, 159, 212, 0.25);
+  border-color: var(--accent);
+  color: #8cc9ff;
+}
+
 .cmd-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -381,65 +697,58 @@
 
 .cmd-label {
   max-width: 100%;
-  font-size: 13.5px;
+  font-size: 12.5px;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Punto de acento tras la etiqueta cuando la opción está "encendida" (toggle
-   activo, herramienta o modo en uso): se ve de un vistazo qué está puesto. */
 .cmd-row.is-on .cmd-label::after {
   content: "•";
-  margin-left: 7px;
+  margin-left: 6px;
   color: var(--accent);
 }
 
-/* Letras acertadas de la búsqueda: acento, sin caja, para que se lean como parte
-   de la palabra y no como una etiqueta pegada encima. */
 .cmd-hit {
   background: none;
   color: var(--accent);
   font-weight: 700;
 }
 
-/* Ruta de la opción (dominio › grupo): distingue etiquetas repetidas (las dos
-   "Opacidad") diciendo de dónde sale cada una. */
 .cmd-trail {
-  font: 500 10.5px/1.3 var(--font);
-  letter-spacing: 0.02em;
+  font: 500 10px/1.2 var(--font);
   color: var(--muted-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Botones a la derecha (abrir panel / crear chip). Visibles siempre, en todas las
-   filas, para que la información y los mandos se vean sin pasar el cursor. */
+/* Acciones (crear chip radial / abrir panel Capas) */
 .cmd-actions {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .cmd-act {
   display: grid;
   place-items: center;
-  width: 27px;
-  height: 27px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
   color: var(--muted);
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .cmd-act svg {
-  width: 15px;
-  height: 15px;
+  width: 13px;
+  height: 13px;
 }
 
 .cmd-act:hover {
@@ -448,27 +757,22 @@
   border-color: var(--accent);
 }
 
-/* ---------------------------------------------- edición en línea (desde el buscador)
+/* ----------------------------------------------------- edición en línea */
 
-   Cada fila editable (número / interruptor / elección) trae su mando aquí mismo,
-   antes de los botones de panel/chip, para ajustar el valor sin ir al panel. El
-   valor se ve SIEMPRE (para escanear los ajustes de un vistazo); los botones se
-   realzan al pasar por encima o con la fila activa, igual que .cmd-actions. */
 .cmd-edit {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
 }
 
-/* Número: deslizador + lectura del valor entre botones − / +. */
 .cmd-num {
-  gap: 5px;
+  gap: 4px;
 }
 
 .cmd-num-range {
   -webkit-appearance: none;
   appearance: none;
-  width: 84px;
+  width: 72px;
   height: 4px;
   padding: 0;
   margin: 0;
@@ -480,8 +784,8 @@
 .cmd-num-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
   background: var(--accent);
   border: 2px solid #161619;
@@ -489,8 +793,8 @@
 }
 
 .cmd-num-range::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   border: 2px solid #161619;
   border-radius: 50%;
   background: var(--accent);
@@ -498,10 +802,9 @@
 }
 
 .cmd-num-val {
-  min-width: 46px;
+  min-width: 42px;
   text-align: center;
-  font: 600 11.5px/1 var(--mono);
-  letter-spacing: 0.02em;
+  font: 600 11px/1 var(--mono);
   color: var(--muted);
 }
 
@@ -513,25 +816,23 @@
 .cmd-num-btn {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 5px;
   color: var(--muted);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .cmd-num-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
 }
 
-/* En el tope del rango el botón que no aplica queda atenuado (y :disabled ignora el clic). */
 .cmd-num-btn:disabled {
-  opacity: 0.3;
+  opacity: 0.28;
   cursor: default;
 }
 
@@ -541,29 +842,27 @@
   border-color: var(--accent);
 }
 
-/* Interruptor: pastilla con perilla que se desliza; visible siempre porque comunica
-   el estado on/off de un vistazo. */
 .cmd-toggle {
   position: relative;
-  width: 30px;
-  height: 17px;
+  width: 28px;
+  height: 16px;
   padding: 0;
   background: var(--line);
   border: 1px solid var(--line);
   border-radius: 999px;
   cursor: pointer;
-  transition: background-color 0.16s ease, border-color 0.16s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .cmd-toggle-knob {
   position: absolute;
   top: 1px;
   left: 1px;
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--muted);
-  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease;
 }
 
 .cmd-toggle.is-on {
@@ -572,25 +871,22 @@
 }
 
 .cmd-toggle.is-on .cmd-toggle-knob {
-  transform: translateX(13px);
+  transform: translateX(12px);
   background: var(--accent);
 }
 
-/* Elección: chip con la opción actual; al pulsarlo avanza a la siguiente (con vuelta). */
 .cmd-choice {
-  max-width: 116px;
-  padding: 3px 9px;
+  max-width: 110px;
+  padding: 3px 8px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--muted);
-  font: 600 11px/1.2 var(--font);
-  letter-spacing: 0.01em;
+  font: 600 10.5px/1.2 var(--font);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .cmd-row:hover .cmd-choice,
@@ -604,41 +900,41 @@
   border-color: var(--accent);
 }
 
-/* Órdenes no disponibles ahora (p. ej. Deshacer sin historial): atenuadas y sin
-   cursor de acción; Enter/clic las ignora. */
 .cmd-row.is-disabled {
-  opacity: 0.4;
+  opacity: 0.38;
   cursor: default;
 }
 
-.cmd-empty {
-  list-style: none;
-  padding: 18px 12px;
-  text-align: center;
+.cmd-empty-card {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 20px;
+  border-radius: 16px;
+  background: #161619;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 13.5px;
 }
 
-/* Movimiento reducido: sin cascada, fondo ni desenfoque de enfoque. */
+.cmd-empty-ico svg {
+  width: 18px;
+  height: 18px;
+}
+
+@media (max-width: 680px) {
+  .cmd-overlay {
+    padding: 12px 16px 48px;
+  }
+  .cmd-quick-tools,
+  .cmd-hint {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .cmd-overlay::before {
+  .cmd-overlay {
     transition: none;
-  }
-  .cmd-rise {
-    opacity: 1;
-    transform: none;
-    filter: none;
-    transition: none;
-  }
-  .cmd-results.is-entering .cmd-row {
-    animation: none;
-  }
-  .cmd-brand-core,
-  .cmd-brand-dot {
-    animation: none;
-    border-radius: 50%;
   }
 }
-
-
-
