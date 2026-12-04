@@ -11,15 +11,12 @@
  * - Sincronización P2P de snapshots vía relay para participantes recién llegados.
  */
 
-export type CursorIconId = "arrow" | "pen" | "dot" | "cross" | "spark";
-
-export const CURSOR_ICONS: readonly CursorIconId[] = ["arrow", "pen", "dot", "cross", "spark"];
-
 export interface CollabPeer {
   id: string;
   name: string;
   color: string;
-  cursorIcon: CursorIconId;
+  /** Miniatura JPEG/PNG en dataURL (~40x40) elegida por el participante. */
+  avatar: string;
   x: number;
   y: number;
   drawing: boolean;
@@ -55,6 +52,7 @@ export interface LayerPermissionResponse {
 export interface CollabCallbacks {
   onStatus?(status: CollabStatus, detail?: string): void;
   onPeersChange?(peers: CollabPeer[]): void;
+  onPeerLeft?(peerId: string): void;
   onCursor?(peer: CollabPeer): void;
   onStrokeBatch?(batch: RemoteStrokeBatch): void;
   onStrokeEnd?(peerId: string): void;
@@ -87,7 +85,41 @@ export interface CollabProfile {
   id: string;
   name: string;
   color: string;
-  cursorIcon: CursorIconId;
+  /** Avatar cuadrado 40x40 en dataURL (PNG/JPG redimensionado). */
+  avatar: string;
+}
+
+/** Recorta y redimensiona un PNG/JPG/WebP a un avatar cuadrado ligero de 40×40 (~1 KB). */
+export function processAvatarFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 40;
+        const c = document.createElement("canvas");
+        c.width = size;
+        c.height = size;
+        const ctx = c.getContext("2d");
+        if (!ctx) {
+          resolve("");
+          return;
+        }
+        const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) * 0.5;
+        const sy = (img.height - side) * 0.5;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        resolve(c.toDataURL("image/jpeg", 0.72));
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("No se pudo leer la imagen"));
+    };
+    img.src = url;
+  });
 }
 
 export function loadCollabProfile(): CollabProfile {
@@ -100,9 +132,7 @@ export function loadCollabProfile(): CollabProfile {
           id: p.id,
           name: p.name,
           color: p.color,
-          cursorIcon: CURSOR_ICONS.includes(p.cursorIcon as CursorIconId)
-            ? (p.cursorIcon as CursorIconId)
-            : "arrow",
+          avatar: typeof p.avatar === "string" ? p.avatar : "",
         };
       }
     }
@@ -111,7 +141,7 @@ export function loadCollabProfile(): CollabProfile {
     id: Math.random().toString(36).slice(2, 10),
     name: `Artista ${Math.floor(100 + Math.random() * 900)}`,
     color: CURSOR_COLORS[Math.floor(Math.random() * CURSOR_COLORS.length)]!,
-    cursorIcon: "arrow",
+    avatar: "",
   };
   saveCollabProfile(profile);
   return profile;
@@ -198,16 +228,16 @@ export class CollaborationClient {
     return this.status === "connected" || this.status === "local";
   }
 
-  updateProfile(patch: Partial<Pick<CollabProfile, "name" | "color" | "cursorIcon">>): void {
+  updateProfile(patch: Partial<Pick<CollabProfile, "name" | "color" | "avatar">>): void {
     this.profile = {
       ...this.profile,
       name: (patch.name ?? this.profile.name).trim().slice(0, 28) || "Artista",
       color: patch.color ?? this.profile.color,
-      cursorIcon: patch.cursorIcon ?? this.profile.cursorIcon,
+      avatar: patch.avatar !== undefined ? patch.avatar : this.profile.avatar,
     };
     saveCollabProfile(this.profile);
     if (this.isActive) {
-      this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.cursorIcon]));
+      this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.avatar]));
     }
   }
 
@@ -370,7 +400,6 @@ export class CollaborationClient {
       id: this.profile.id,
       name: this.profile.name,
       color: this.profile.color,
-      icon: this.profile.cursorIcon,
     });
     return `${base}?${params.toString()}`;
   }
@@ -390,6 +419,9 @@ export class CollaborationClient {
       if (this.ws !== ws) return;
       this.reconnectAttempt = 0;
       this.setStatus("connected");
+      if (this.profile.avatar) {
+        this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.avatar]));
+      }
       window.clearInterval(this.pingTimer);
       this.pingTimer = window.setInterval(() => {
         if (this.ws?.readyState === WebSocket.OPEN) {
@@ -444,7 +476,7 @@ export class CollaborationClient {
 
     // Anunciar llegada a otras pestañas abiertas en la misma sala
     bc.postMessage(
-      JSON.stringify(["j", this.profile.id, this.profile.name, this.profile.color, 1, this.profile.cursorIcon]),
+      JSON.stringify(["j", this.profile.id, this.profile.name, this.profile.color, 1, this.profile.avatar]),
     );
   }
 
@@ -493,15 +525,13 @@ export class CollaborationClient {
 
     switch (type) {
       case "w": {
-        // Welcome del Worker: ["w", selfId, [[id, name, color, icon?], ...]]
+        // Welcome del Worker: ["w", selfId, [[id, name, color, avatar?], ...]]
         const list = Array.isArray(msg[2]) ? (msg[2] as Array<[string, string, string, string?]>) : [];
         this.peers.clear();
-        for (const [id, name, color, iconRaw] of list) {
+        for (const [id, name, color, avatarRaw] of list) {
           if (id === this.profile.id) continue;
-          const cursorIcon: CursorIconId = CURSOR_ICONS.includes(iconRaw as CursorIconId)
-            ? (iconRaw as CursorIconId)
-            : "arrow";
-          this.peers.set(id, { id, name, color, cursorIcon, x: 0, y: 0, drawing: false, lastSeen: now });
+          const avatar = typeof avatarRaw === "string" && avatarRaw.startsWith("data:image/") ? avatarRaw : "";
+          this.peers.set(id, { id, name, color, avatar, x: 0, y: 0, drawing: false, lastSeen: now });
         }
         this.cb.onPeersChange?.(this.peerList);
         break;
@@ -511,18 +541,21 @@ export class CollaborationClient {
         if (!id || id === this.profile.id) return;
         const name = String(msg[2] ?? "Artista");
         const color = String(msg[3] ?? "#60a5fa");
-        const iconRaw = isLocalBc ? msg[5] : msg[4];
-        const cursorIcon: CursorIconId = CURSOR_ICONS.includes(iconRaw as CursorIconId)
-          ? (iconRaw as CursorIconId)
-          : "arrow";
+        const avatarRaw = isLocalBc ? msg[5] : msg[4];
+        const avatar = typeof avatarRaw === "string" && avatarRaw.startsWith("data:image/") ? avatarRaw : "";
         const isFirst = !this.peers.has(id);
-        this.peers.set(id, { id, name, color, cursorIcon, x: 0, y: 0, drawing: false, lastSeen: now });
+        this.peers.set(id, { id, name, color, avatar, x: 0, y: 0, drawing: false, lastSeen: now });
         this.cb.onPeersChange?.(this.peerList);
+
+        // Si tenemos avatar, lo anunciamos al recién llegado
+        if (!isLocalBc && this.profile.avatar) {
+          this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.avatar]));
+        }
 
         // En BroadcastChannel local, devolvemos nuestra presencia + snapshot si nos lo pide
         if (isLocalBc && msg[4] === 1 && this.bc) {
           this.bc.postMessage(
-            JSON.stringify(["j", this.profile.id, this.profile.name, this.profile.color, 0, this.profile.cursorIcon]),
+            JSON.stringify(["j", this.profile.id, this.profile.name, this.profile.color, 0, this.profile.avatar]),
           );
           if (isFirst) {
             const snap = this.cb.onRequestSnapshot?.();
@@ -537,6 +570,7 @@ export class CollaborationClient {
         const id = String(msg[1] ?? "");
         if (this.peers.delete(id)) {
           this.cb.onStrokeEnd?.(id);
+          this.cb.onPeerLeft?.(id);
           this.cb.onPeersChange?.(this.peerList);
         }
         break;
@@ -547,8 +581,8 @@ export class CollaborationClient {
         if (peer) {
           peer.name = String(msg[2] ?? peer.name);
           peer.color = String(msg[3] ?? peer.color);
-          if (CURSOR_ICONS.includes(msg[4] as CursorIconId)) {
-            peer.cursorIcon = msg[4] as CursorIconId;
+          if (typeof msg[4] === "string") {
+            peer.avatar = msg[4].startsWith("data:image/") ? msg[4] : "";
           }
           this.cb.onPeersChange?.(this.peerList);
         }
@@ -561,7 +595,7 @@ export class CollaborationClient {
           id,
           name: "Artista",
           color: "#60a5fa",
-          cursorIcon: "arrow" as CursorIconId,
+          avatar: "",
           x: 0,
           y: 0,
           drawing: false,

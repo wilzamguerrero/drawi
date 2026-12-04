@@ -184,13 +184,16 @@ export class DrawingRoom extends DurableObject<Env> {
         break;
       }
       case "u": {
-        // Actualización de perfil (nombre / color / icono del cursor)
+        // Actualización de perfil (nombre / color / avatar ligero dataURL)
         const nextName = sanitizeText(typeof parsed[1] === "string" ? parsed[1] : null, sender.name, 28);
         const nextColor = sanitizeText(typeof parsed[2] === "string" ? parsed[2] : null, sender.color, 16);
-        const nextIcon = sanitizeText(typeof parsed[3] === "string" ? parsed[3] : null, sender.icon, 12);
-        const updated: PeerMeta = { id: sender.id, name: nextName, color: nextColor, icon: nextIcon };
+        const rawAvatar = typeof parsed[3] === "string" && parsed[3].startsWith("data:image/") && parsed[3].length <= 12_000
+          ? parsed[3]
+          : "";
+        // Attachment tiene límite de ~2KB en hibernación; guardamos solo name+color ahí y retransmitimos el avatar en vivo
+        const updated: PeerMeta = { id: sender.id, name: nextName, color: nextColor, icon: "" };
         ws.serializeAttachment(updated);
-        this.broadcast(JSON.stringify(["u", sender.id, nextName, nextColor, nextIcon]), ws);
+        this.broadcast(JSON.stringify(["u", sender.id, nextName, nextColor, rawAvatar]), ws);
         break;
       }
       case "pr": {

@@ -4,13 +4,13 @@
  */
 
 import type { Camera } from "../render/camera";
-import type { CollabPeer, CursorIconId, RemoteStrokeBatch } from "./client";
+import type { CollabPeer, RemoteStrokeBatch } from "./client";
 
 interface SmoothCursor {
   id: string;
   name: string;
   color: string;
-  cursorIcon: CursorIconId;
+  avatar: string;
   x: number;
   y: number;
   targetX: number;
@@ -31,6 +31,7 @@ export class CollabOverlay {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly cursors = new Map<string, SmoothCursor>();
   private readonly strokes = new Map<string, ActiveRemoteStroke>();
+  private readonly avatarCache = new Map<string, HTMLImageElement>();
   private raf = 0;
   private width = 1;
   private height = 1;
@@ -72,19 +73,21 @@ export class CollabOverlay {
       if (cur) {
         cur.name = p.name;
         cur.color = p.color;
-        cur.cursorIcon = p.cursorIcon;
+        cur.avatar = p.avatar;
       }
+      if (p.avatar) this.ensureAvatarImage(p.avatar);
     }
   }
 
   updateCursor(peer: CollabPeer): void {
+    if (peer.avatar) this.ensureAvatarImage(peer.avatar);
     const cur = this.cursors.get(peer.id);
     if (!cur) {
       this.cursors.set(peer.id, {
         id: peer.id,
         name: peer.name,
         color: peer.color,
-        cursorIcon: peer.cursorIcon,
+        avatar: peer.avatar,
         x: peer.x,
         y: peer.y,
         targetX: peer.x,
@@ -95,12 +98,22 @@ export class CollabOverlay {
     } else {
       cur.name = peer.name;
       cur.color = peer.color;
-      cur.cursorIcon = peer.cursorIcon;
+      if (peer.avatar) cur.avatar = peer.avatar;
       cur.targetX = peer.x;
       cur.targetY = peer.y;
       cur.drawing = peer.drawing;
       cur.lastSeen = performance.now();
     }
+  }
+
+  private ensureAvatarImage(src: string): HTMLImageElement | null {
+    let img = this.avatarCache.get(src);
+    if (!img) {
+      img = new Image();
+      img.src = src;
+      this.avatarCache.set(src, img);
+    }
+    return img.complete && img.naturalWidth > 0 ? img : null;
   }
 
   appendStrokeBatch(batch: RemoteStrokeBatch): void {
@@ -200,85 +213,63 @@ export class CollabOverlay {
       ctx.globalAlpha = idle > 12_000 ? 0.35 : 0.96;
       ctx.translate(scr.x, scr.y);
 
-      if (cur.drawing) {
-        ctx.beginPath();
-        ctx.arc(0, 0, 6, 0, Math.PI * 2);
-        ctx.strokeStyle = cur.color;
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-      }
+      // Estilo Magma.com: anillo fino de pincel en (0, 0) + tarjeta [Avatar | Nombre] abajo a la derecha
+      const ringR = cur.drawing ? 9 : 7;
+      ctx.beginPath();
+      ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+      ctx.strokeStyle = cur.color;
+      ctx.lineWidth = cur.drawing ? 2 : 1.4;
+      ctx.stroke();
 
-      // Icono de cursor personalizado según elección del participante
+      // Punto central diminuto
+      ctx.beginPath();
+      ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
       ctx.fillStyle = cur.color;
-      ctx.strokeStyle = "#0e1015";
-      ctx.lineWidth = 1.3;
-      if (cur.cursorIcon === "pen") {
-        // Pluma / lápiz diagonal apuntando al (0,0)
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(3, 9);
-        ctx.lineTo(13, 19);
-        ctx.lineTo(17, 15);
-        ctx.lineTo(7, 5);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      } else if (cur.cursorIcon === "dot") {
-        // Anillo limpio de pincel
-        ctx.beginPath();
-        ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      } else if (cur.cursorIcon === "cross") {
-        // Mira de precisión
-        ctx.strokeStyle = "#0e1015";
-        ctx.lineWidth = 3.2;
-        ctx.beginPath();
-        ctx.moveTo(-7, 0); ctx.lineTo(7, 0);
-        ctx.moveTo(0, -7); ctx.lineTo(0, 7);
-        ctx.stroke();
-        ctx.strokeStyle = cur.color;
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.moveTo(-6, 0); ctx.lineTo(6, 0);
-        ctx.moveTo(0, -6); ctx.lineTo(0, 6);
-        ctx.stroke();
-      } else if (cur.cursorIcon === "spark") {
-        // Estrella / destello 4 puntas
-        ctx.beginPath();
-        ctx.moveTo(0, -8);
-        ctx.quadraticCurveTo(0, 0, 8, 0);
-        ctx.quadraticCurveTo(0, 0, 0, 8);
-        ctx.quadraticCurveTo(0, 0, -8, 0);
-        ctx.quadraticCurveTo(0, 0, 0, -8);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      } else {
-        // Flecha clásica
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(0, 14);
-        ctx.lineTo(4.2, 10.6);
-        ctx.lineTo(10.2, 10.2);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
+      ctx.fill();
 
-      // Etiqueta con el nombre del participante
-      ctx.font = '600 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
-      const tw = ctx.measureText(cur.name).width;
-      const lx = 11;
-      const ly = 13;
-      const pw = tw + 10;
-      const ph = 18;
+      // Etiqueta Magma: [Avatar 20x20 opcional] + [Nombre sobre fondo del color del artista]
+      ctx.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+      const labelText = cur.name.length > 18 ? cur.name.slice(0, 17) + "…" : cur.name;
+      const tw = ctx.measureText(labelText).width;
+      const ph = 20;
+      const img = cur.avatar ? this.ensureAvatarImage(cur.avatar) : null;
+      const avW = img ? ph : 0;
+      const pw = avW + tw + 12;
+      const lx = ringR + 2;
+      const ly = ringR + 2;
+
+      // Sombra ligera de tarjeta
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 2;
       ctx.fillStyle = cur.color;
       ctx.beginPath();
-      ctx.roundRect(lx, ly, pw, ph, 5);
+      ctx.roundRect(lx, ly, pw, ph, 3);
       ctx.fill();
-      ctx.fillStyle = "#0b0d12";
-      ctx.fillText(cur.name, lx + 5, ly + 12.5);
+      ctx.restore();
+
+      // Avatar cuadrado pegado al borde izquierdo de la etiqueta (igual que Magma)
+      if (img) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(lx, ly, ph, ph, [3, 0, 0, 3]);
+        ctx.clip();
+        ctx.drawImage(img, lx, ly, ph, ph);
+        ctx.restore();
+      }
+
+      // Contraste automático (negro sobre colores claros, blanco sobre oscuros)
+      let textColor = "#0b0d12";
+      if (/^#[0-9a-fA-F]{6}$/.test(cur.color)) {
+        const r = parseInt(cur.color.slice(1, 3), 16);
+        const g = parseInt(cur.color.slice(3, 5), 16);
+        const b = parseInt(cur.color.slice(5, 7), 16);
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        textColor = lum < 0.52 ? "#ffffff" : "#0b0d12";
+      }
+      ctx.fillStyle = textColor;
+      ctx.fillText(labelText, lx + avW + 6, ly + 14);
 
       ctx.restore();
     }

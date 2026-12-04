@@ -12,12 +12,11 @@ import type { Editor } from "../app/editor";
 import { applyProject, parseProject, serializeProject } from "../io/project";
 import {
   CollaborationClient,
-  CURSOR_ICONS,
   getSavedServerUrl,
+  processAvatarFile,
   randomRoomCode,
   type CollabPeer,
   type CollabStatus,
-  type CursorIconId,
   type LayerPermissionRequest,
 } from "../collab/client";
 import { CollabOverlay } from "../collab/overlay";
@@ -38,14 +37,6 @@ const SWATCH_COLORS = [
   "#f472b6",
   "#a78bfa",
 ];
-
-const CURSOR_ICON_META: Record<CursorIconId, { glyph: string; title: string }> = {
-  arrow: { glyph: "select", title: "Flecha" },
-  pen: { glyph: "brush", title: "Pincel / lápiz" },
-  dot: { glyph: "circle", title: "Punto" },
-  cross: { glyph: "plus", title: "Mira" },
-  spark: { glyph: "spark", title: "Destello" },
-};
 
 export class CollabPanel {
   /** Botón compacto para montar en la barra superior. */
@@ -111,6 +102,9 @@ export class CollabPanel {
         this.overlay.syncPeers(peers);
         this.syncTrigger();
         if (this.open) this.renderPanel();
+      },
+      onPeerLeft: (peerId) => {
+        this.releasePeerLayers(peerId);
       },
       onCursor: (peer) => {
         this.overlay.updateCursor(peer);
@@ -217,13 +211,13 @@ export class CollabPanel {
     this.renderPanel();
   }
 
-  /** Conecta desde el splash de invitación (o externamente) aplicando nombre, color, icono y tema. */
-  joinWithProfile(roomId: string, name?: string, color?: string, cursorIcon?: CursorIconId): void {
-    if (name || color || cursorIcon) {
+  /** Conecta desde el splash de invitación (o externamente) aplicando nombre, color, avatar y tema. */
+  joinWithProfile(roomId: string, name?: string, color?: string, avatar?: string): void {
+    if (name || color || avatar !== undefined) {
       this.client.updateProfile({
         ...(name ? { name } : {}),
         ...(color ? { color } : {}),
-        ...(cursorIcon ? { cursorIcon } : {}),
+        ...(avatar !== undefined ? { avatar } : {}),
       });
     }
     this.applyThemeAccent(this.client.currentProfile.color);
@@ -551,12 +545,53 @@ export class CollabPanel {
     this.renderPanel();
   }
 
+  /** Libera (desbloquea y limpia el color colaborativo) de las capas de un peer que salió. */
+  private releasePeerLayers(peerId: string): void {
+    let releasedName = "";
+    let changed = false;
+    for (const l of this.editor.doc.layers) {
+      if (l.ownerId === peerId) {
+        if (!releasedName && l.ownerName) releasedName = l.ownerName;
+        delete l.ownerId;
+        delete l.ownerName;
+        delete l.ownerColor;
+        l.locked = false;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.editor.reload();
+      this.showInfoToast(
+        releasedName
+          ? `${releasedName} salió · sus capas quedaron libres`
+          : "Un participante salió · sus capas quedaron libres",
+        "#9ca3af",
+      );
+    }
+  }
+
+  /** Limpia todos los colores y bloqueos colaborativos al desconectarte tú de la sala. */
+  private clearAllCollabLayerState(): void {
+    let changed = false;
+    for (const l of this.editor.doc.layers) {
+      if (l.ownerId || l.ownerColor || l.ownerName || l.locked) {
+        delete l.ownerId;
+        delete l.ownerName;
+        delete l.ownerColor;
+        l.locked = false;
+        changed = true;
+      }
+    }
+    if (changed) this.editor.reload();
+  }
+
   private leaveRoom(): void {
     const room = this.client.currentRoom;
     this.client.disconnect();
     this.overlay.clear();
     this.grantedLayers.clear();
     this.applyThemeAccent(null);
+    this.clearAllCollabLayerState();
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete("room");
@@ -675,7 +710,36 @@ export class CollabPanel {
       ]),
     );
 
-    // Perfil minimalista: Nombre + Color Picker nativo + 5 colores rápidos
+    // Perfil minimalista estilo Magma: [Avatar PNG/JPG] + [Nombre] + [Color Picker]
+    const avatarBtn = el("button", {
+      class: "collab-avatar-btn",
+      type: "button",
+      title: prof.avatar ? "Cambiar avatar (PNG/JPG)" : "Subir foto de perfil (PNG/JPG)",
+    });
+    if (prof.avatar) {
+      const im = document.createElement("img");
+      im.src = prof.avatar;
+      im.alt = "";
+      avatarBtn.appendChild(im);
+    } else {
+      avatarBtn.innerHTML = icon("image");
+    }
+    avatarBtn.addEventListener("click", () => {
+      const inp = document.createElement("input");
+      inp.type = "file";
+      inp.accept = "image/png,image/jpeg,image/webp";
+      inp.onchange = () => {
+        const f = inp.files?.[0];
+        if (!f) return;
+        void processAvatarFile(f).then((dataUrl) => {
+          if (!dataUrl) return;
+          this.client.updateProfile({ avatar: dataUrl });
+          this.renderPanel(detail);
+        });
+      };
+      inp.click();
+    });
+
     const nameInp = el("input", {
       class: "collab-input",
       type: "text",
@@ -715,27 +779,10 @@ export class CollabPanel {
       swatches.appendChild(sw);
     }
 
-    const cursorRow = el("div", { class: "collab-cursor-row" });
-    for (const cid of CURSOR_ICONS) {
-      const meta = CURSOR_ICON_META[cid];
-      const b = el("button", {
-        class: `collab-cursor-btn${prof.cursorIcon === cid ? " is-active" : ""}`,
-        type: "button",
-        title: `Cursor: ${meta.title}`,
-        html: icon(meta.glyph),
-      });
-      b.addEventListener("click", () => {
-        this.client.updateProfile({ cursorIcon: cid });
-        this.renderPanel(detail);
-      });
-      cursorRow.appendChild(b);
-    }
-
     this.panelContentEl.appendChild(
       el("div", { class: "collab-sec" }, [
-        el("div", { class: "collab-profile-row" }, [nameInp, pickerWrap]),
+        el("div", { class: "collab-profile-row" }, [avatarBtn, nameInp, pickerWrap]),
         swatches,
-        cursorRow,
       ]),
     );
 
@@ -772,15 +819,26 @@ export class CollabPanel {
       leaveBtn.addEventListener("click", () => this.leaveRoom());
 
       const peersWrap = el("div", { class: "collab-peers" });
-      const allPeers: Array<{ name: string; color: string }> = [
-        { name: `${prof.name} (tú)`, color: prof.color },
-        ...this.client.peerList.map((p: CollabPeer) => ({ name: p.name, color: p.color })),
+      const allPeers: Array<{ name: string; color: string; avatar: string }> = [
+        { name: `${prof.name} (tú)`, color: prof.color, avatar: prof.avatar },
+        ...this.client.peerList.map((p: CollabPeer) => ({ name: p.name, color: p.color, avatar: p.avatar })),
       ];
       for (const p of allPeers) {
-        const dot = el("span", { class: "collab-peer-dot" });
-        dot.style.background = p.color;
+        const marker = p.avatar
+          ? (() => {
+              const im = document.createElement("img");
+              im.className = "collab-peer-av";
+              im.src = p.avatar;
+              im.style.borderColor = p.color;
+              return im;
+            })()
+          : (() => {
+              const dot = el("span", { class: "collab-peer-dot" });
+              dot.style.background = p.color;
+              return dot;
+            })();
         peersWrap.appendChild(
-          el("div", { class: "collab-peer-row" }, [dot, el("span", { text: p.name })]),
+          el("div", { class: "collab-peer-row" }, [marker, el("span", { text: p.name })]),
         );
       }
 
@@ -811,7 +869,7 @@ export class CollabPanel {
         class: "collab-ico-btn",
         type: "button",
         title: "Unirse a la sala",
-        html: icon("arrowUp"),
+        html: icon("play"),
       });
       joinBtn.addEventListener("click", () => {
         if (roomInp.value.trim()) void this.joinRoom(roomInp.value);

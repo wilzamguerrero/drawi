@@ -15,7 +15,7 @@ import { App } from "./ui/app";
 import { startFavicon } from "./ui/favicon";
 import { initPWA } from "./pwa";
 
-import { CURSOR_ICONS, loadCollabProfile, type CursorIconId } from "./collab/client";
+import { loadCollabProfile, processAvatarFile } from "./collab/client";
 import { MateriaEdge } from "./ui/fx/materia-edge";
 import { icon } from "./ui/icons";
 
@@ -44,7 +44,7 @@ const inviteRoom = new URLSearchParams(window.location.search).get("room")?.trim
 
 if (inviteRoom) {
   // Al entrar por enlace de invitación (?room=...), el splash se queda vivo hasta
-  // que el invitado elija su nombre, color e icono de cursor en una tarjeta con borde MateriaEdge.
+  // que el invitado elija su avatar (opcional), nombre y color en una tarjeta con borde MateriaEdge.
   window.setTimeout(() => {
     const splash = document.getElementById("splash");
     if (!splash) {
@@ -53,7 +53,7 @@ if (inviteRoom) {
     }
     const prof = loadCollabProfile();
     let chosenColor = prof.color;
-    let chosenIcon: CursorIconId = prof.cursorIcon;
+    let chosenAvatar = prof.avatar;
 
     const card = document.createElement("form");
     card.className = "splash-join-card";
@@ -78,6 +78,38 @@ if (inviteRoom) {
     const row = document.createElement("div");
     row.className = "splash-join-row";
 
+    const avatarBtn = document.createElement("button");
+    avatarBtn.type = "button";
+    avatarBtn.className = "collab-avatar-btn splash-join-avatar";
+    avatarBtn.title = "Subir foto de perfil (PNG/JPG)";
+    const renderAvatarBtn = (): void => {
+      avatarBtn.innerHTML = "";
+      if (chosenAvatar) {
+        const im = document.createElement("img");
+        im.src = chosenAvatar;
+        im.alt = "";
+        avatarBtn.appendChild(im);
+      } else {
+        avatarBtn.innerHTML = icon("image");
+      }
+    };
+    renderAvatarBtn();
+    avatarBtn.addEventListener("click", () => {
+      const inp = document.createElement("input");
+      inp.type = "file";
+      inp.accept = "image/png,image/jpeg,image/webp";
+      inp.onchange = () => {
+        const f = inp.files?.[0];
+        if (!f) return;
+        void processAvatarFile(f).then((dataUrl) => {
+          if (!dataUrl) return;
+          chosenAvatar = dataUrl;
+          renderAvatarBtn();
+        });
+      };
+      inp.click();
+    });
+
     const nameInp = document.createElement("input");
     nameInp.type = "text";
     nameInp.className = "splash-join-input";
@@ -97,7 +129,7 @@ if (inviteRoom) {
     colorInp.value = chosenColor;
     colorWrap.appendChild(colorInp);
 
-    row.append(nameInp, colorWrap);
+    row.append(avatarBtn, nameInp, colorWrap);
 
     const presets = document.createElement("div");
     presets.className = "splash-join-presets";
@@ -112,31 +144,6 @@ if (inviteRoom) {
       "#f472b6",
       "#a78bfa",
     ];
-
-    const iconGlyphs: Record<CursorIconId, { glyph: string; title: string }> = {
-      arrow: { glyph: "select", title: "Flecha" },
-      pen: { glyph: "brush", title: "Pincel" },
-      dot: { glyph: "circle", title: "Punto" },
-      cross: { glyph: "plus", title: "Mira" },
-      spark: { glyph: "spark", title: "Destello" },
-    };
-    const iconRow = document.createElement("div");
-    iconRow.className = "collab-cursor-row";
-    const iconBtns: HTMLButtonElement[] = [];
-    for (const cid of CURSOR_ICONS) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = `collab-cursor-btn${chosenIcon === cid ? " is-active" : ""}`;
-      b.title = `Cursor: ${iconGlyphs[cid].title}`;
-      b.innerHTML = icon(iconGlyphs[cid].glyph);
-      b.addEventListener("click", () => {
-        chosenIcon = cid;
-        for (const other of iconBtns) other.classList.remove("is-active");
-        b.classList.add("is-active");
-      });
-      iconBtns.push(b);
-      iconRow.appendChild(b);
-    }
 
     const submitBtn = document.createElement("button");
     submitBtn.type = "submit";
@@ -165,13 +172,13 @@ if (inviteRoom) {
       presets.appendChild(b);
     }
 
-    inner.append(roomTag, row, presets, iconRow, submitBtn);
+    inner.append(roomTag, row, presets, submitBtn);
     card.appendChild(inner);
     card.addEventListener("submit", (e) => {
       e.preventDefault();
       const name = nameInp.value.trim() || prof.name;
       edge.dispose();
-      app.joinCollabRoom(inviteRoom, name, chosenColor, chosenIcon);
+      app.joinCollabRoom(inviteRoom, name, chosenColor, chosenAvatar);
       dismissSplash();
     });
 

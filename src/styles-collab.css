@@ -219,41 +219,54 @@
   transform: scale(1.08);
 }
 
-.collab-cursor-row {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 5px;
-  width: 100%;
-}
-
-.collab-cursor-btn {
-  height: 28px;
+.collab-avatar-btn {
+  width: 30px;
+  height: 30px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
   color: rgba(233, 236, 244, 0.72);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   padding: 0;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  flex: none;
+  overflow: hidden;
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
 
-.collab-cursor-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
-}
-
-.collab-cursor-btn.is-active {
-  background: var(--accent-soft, rgba(90, 159, 212, 0.22));
+.collab-avatar-btn:hover {
   border-color: var(--accent, #5a9fd4);
+  background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
 
-.collab-cursor-btn svg {
+.collab-avatar-btn svg {
   width: 14px;
   height: 14px;
+}
+
+.collab-avatar-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.splash-join-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+}
+
+.collab-peer-av {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1.5px solid var(--accent, #5a9fd4);
+  flex: none;
 }
 
 .collab-btn-row {
