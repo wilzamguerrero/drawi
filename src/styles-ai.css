@@ -89,6 +89,14 @@
   50% { transform: scale(1.35); opacity: 0.65; }
 }
 
+/* Capa fija para las partículas MateriaFx del panel de IA (igual que HelpOverlay) */
+.ai-fx-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 51;
+  pointer-events: none;
+}
+
 /* Panel flotante de IA */
 .ai-panel {
   position: fixed;
@@ -106,15 +114,54 @@
   font-family: inherit;
   opacity: 0;
   pointer-events: none;
-  transform: translateY(10px) scale(0.97);
-  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: scale(1);
+  transition:
+    opacity 0.24s ease,
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
   filter: drop-shadow(0 18px 42px rgba(0, 0, 0, 0.55));
+}
+
+.ai-panel[hidden] {
+  display: none;
 }
 
 .ai-panel.is-open {
   opacity: 1;
   pointer-events: auto;
-  transform: translateY(0) scale(1);
+  transform: scale(1);
+}
+
+/* Fase 1 (gather + bloom): la masa se forma antes de revelar el panel */
+.ai-panel.is-forming {
+  opacity: 0;
+  transform: scale(0.985);
+  transition: none;
+  pointer-events: none;
+}
+
+/* Salida (scatter): se encoge a un punto mientras se dispersan las partículas */
+.ai-panel.is-closing {
+  opacity: 0;
+  transform: scale(0.24);
+  pointer-events: none;
+  transition:
+    opacity 0.22s ease,
+    transform 0.26s cubic-bezier(0.4, 0, 0.7, 0.2);
+}
+
+.ai-panel-head,
+.ai-panel-body {
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 0.22s ease,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ai-panel.is-revealed .ai-panel-head,
+.ai-panel.is-revealed .ai-panel-body {
+  opacity: 1;
+  transform: none;
 }
 
 .ai-panel-head {

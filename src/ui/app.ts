@@ -190,6 +190,7 @@ export class App {
     this.hotbox.mount(root);
     this.radialChips.mount(root);
     this.commandPalette.mount(root);
+    root.appendChild(this.aiAssistant.fxLayerEl);
     root.appendChild(this.aiAssistant.launcherEl);
     root.appendChild(this.aiAssistant.panelEl);
 

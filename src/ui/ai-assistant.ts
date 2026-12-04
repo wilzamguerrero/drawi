@@ -2,6 +2,7 @@ import type { Editor } from "../app/editor";
 import { el, setClass } from "./dom";
 import { icon } from "./icons";
 import { MateriaEdge } from "./fx/materia-edge";
+import { MateriaFx, prefersReducedMotion } from "./fx/materia";
 import { VenomOrb } from "./fx/venom-orb";
 import {
   addCustomProvider,
@@ -76,9 +77,14 @@ const QUICK_PROMPTS = [
 export class AiAssistant {
   readonly launcherEl: HTMLElement;
   readonly panelEl: HTMLElement;
+  readonly fxLayerEl: HTMLElement;
 
   private venomOrb: VenomOrb;
   private panelEdge: MateriaEdge;
+  private fx: MateriaFx;
+  private fxTimer = 0;
+  private bloomTimer = 0;
+  private revealTimer = 0;
   private statusDot: HTMLElement;
 
   private open = false;
@@ -131,13 +137,25 @@ export class AiAssistant {
     this.bindLauncherDrag();
 
     // 2. Panel flotante de IA (Chat + Configuración en el mismo panel)
+    // Mismo negro (#161619) y coreografía de partículas (MateriaFx) que la Ayuda.
+    this.fx = new MateriaFx({
+      coreSize: 108,
+      reach: 86,
+      dots: 9,
+      gatherMs: 380,
+      scatterMs: 320,
+      bloomMs: 400,
+    });
+    this.fxLayerEl = el("div", { class: "ai-fx-layer" }, [this.fx.el]);
+
     this.panelEl = el("section", { class: "ai-panel" });
     this.panelEl.setAttribute("aria-label", "Asistente IA");
+    this.panelEl.hidden = true;
     this.panelEdge = new MateriaEdge({
       full: true,
-      fill: "rgba(15, 17, 23, 0.94)",
-      radius: 14,
-      amplitude: 2.8,
+      fill: "#161619",
+      radius: 16,
+      amplitude: 3.2,
       inset: 6,
       speed: 0.65,
     });
@@ -268,21 +286,78 @@ export class AiAssistant {
   }
 
   setOpen(on: boolean): void {
+    if (on === this.open) return;
     this.open = on;
-    setClass(this.panelEl, "is-open", on);
     setClass(this.launcherEl, "is-active", on);
     this.venomOrb.setState({ open: on });
+
+    window.clearTimeout(this.fxTimer);
+    window.clearTimeout(this.bloomTimer);
+    window.clearTimeout(this.revealTimer);
+
     if (on) {
+      this.panelEl.hidden = false;
+      this.panelEl.classList.remove("is-closing", "is-forming", "is-revealed");
+      this.panelEl.classList.add("is-open");
       this.panelEdge.start();
       this.syncStatus();
-      if (this.view === "settings") {
-        this.renderSettings();
-      } else {
-        setTimeout(() => this.inputEl.focus(), 60);
-      }
+      if (this.view === "settings") this.renderSettings();
       void this.ensureModelsLoaded(false);
+
+      if (prefersReducedMotion()) {
+        this.panelEl.classList.add("is-revealed");
+        this.fx.clear();
+        if (this.view === "chat") setTimeout(() => this.inputEl.focus(), 40);
+        return;
+      }
+
+      // Medir el panel a tamaño real antes de poner .is-forming
+      const r = this.panelEl.getBoundingClientRect();
+      const cx = r.width > 0 ? r.left + r.width / 2 : window.innerWidth - 200;
+      const cy = r.height > 0 ? r.top + r.height / 2 : window.innerHeight - 360;
+      const rw = r.width > 0 ? r.width : 356;
+      const rh = r.height > 0 ? r.height : 510;
+      this.fx.center(cx, cy);
+
+      this.panelEl.classList.add("is-forming");
+      this.fx.gather();
+
+      this.fxTimer = window.setTimeout(() => {
+        if (!this.open) return;
+        this.fx.bloom(rw, rh, 18);
+        this.bloomTimer = window.setTimeout(() => {
+          if (!this.open) return;
+          this.panelEl.classList.remove("is-forming");
+          this.fx.fadeOut();
+          this.revealTimer = window.setTimeout(() => {
+            if (!this.open) return;
+            this.panelEl.classList.add("is-revealed");
+            if (this.view === "chat") this.inputEl.focus();
+          }, 110);
+        }, Math.round(this.fx.bloomMs * 0.55));
+      }, Math.round(this.fx.gatherMs * 0.6));
     } else {
-      this.panelEdge.stop();
+      this.panelEl.classList.remove("is-forming", "is-revealed");
+      this.panelEdge.collapse();
+
+      if (prefersReducedMotion()) {
+        this.panelEl.classList.remove("is-open", "is-closing");
+        this.panelEl.hidden = true;
+        this.fx.clear();
+        return;
+      }
+
+      const r = this.panelEl.getBoundingClientRect();
+      if (r.width > 0) this.fx.center(r.left + r.width / 2, r.top + r.height / 2);
+      this.panelEl.classList.add("is-closing");
+      this.fx.scatter();
+
+      this.fxTimer = window.setTimeout(() => {
+        if (this.open) return;
+        this.panelEl.classList.remove("is-open", "is-closing");
+        this.panelEl.hidden = true;
+        this.fx.clear();
+      }, this.fx.scatterMs);
     }
   }
 
@@ -925,10 +1000,14 @@ export class AiAssistant {
   }
 
   dispose(): void {
+    window.clearTimeout(this.fxTimer);
+    window.clearTimeout(this.bloomTimer);
+    window.clearTimeout(this.revealTimer);
     this.abortCtrl?.abort();
     this.deviceAbort?.abort();
     this.offConfig();
     this.stopAds();
+    this.fx.clear();
     this.venomOrb.dispose();
     this.panelEdge.dispose();
   }
