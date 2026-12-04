@@ -24,10 +24,12 @@ interface NavigatorInkLike {
 
 export class DelegatedInkController {
   readonly supported: boolean;
+  /** Activo por defecto en navegadores con Ink API (DirectComposition en Windows); alternable en diagnóstico. */
   enabled = true;
   private presenter: InkPresenterLike | null = null;
   private initFailed = false;
   private activeUpdates = 0;
+  private lastError: string | null = null;
 
   constructor(private presentationArea: HTMLElement) {
     const nav = typeof navigator !== "undefined" ? (navigator as Navigator & { ink?: NavigatorInkLike }) : null;
@@ -53,23 +55,26 @@ export class DelegatedInkController {
     if (this.initFailed) return "rechazado por el navegador";
     if (!this.presenter) return "inicializando…";
     if (!this.enabled) return "disponible (desactivado)";
+    if (this.lastError) return `error (${this.lastError})`;
     return this.activeUpdates > 0
       ? `activo (DirectComposition · ${this.activeUpdates} envíos)`
-      : "listo (esperando lápiz real)";
+      : "listo (esperando pointermove real)";
   }
 
   /**
    * Notifica al compositor del SO el punto actual del trazo.
-   * Requiere un `PointerEvent` real (`isTrusted === true`).
+   * Según la especificación MDN, debe recibir el evento `pointermove` real
+   * (`isTrusted === true`) del fotograma en curso.
    */
   update(ev: PointerEvent | undefined, color: string, diameterCssPx: number): void {
-    if (!this.enabled || !this.presenter || !ev || !ev.isTrusted) return;
+    if (!this.enabled || !this.presenter || !ev || !ev.isTrusted || ev.type !== "pointermove") return;
     const d = Math.max(1, Math.min(200, diameterCssPx));
     try {
       this.presenter.updateInkTrailStartPoint(ev, { color, diameter: d });
       this.activeUpdates++;
-    } catch {
-      // Algunos eventos fuera de ventana o sintéticos lanzan NotAllowedError; se ignoran.
+      this.lastError = null;
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err);
     }
   }
 }

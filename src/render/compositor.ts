@@ -188,12 +188,28 @@ export class Compositor {
     if (base.kind === "matter") return; // plano propio, no se compone aquí
     if (!this.isVisible(base, doc, opts)) return;
 
+    const visibleClips = clips.filter((c) => this.isVisible(c, doc, opts));
+    const hasMask = Boolean(base.mask) || (base.id === opts.activeLayerId && opts.maskMode && opts.wet !== null && !opts.wetAsOverlay);
+
+    // Camino rápido directo: si la capa no tiene recortes, máscara, opacidad < 1
+    // ni modo de fusión especial, pinta directo sobre `out` sin pasar por el
+    // buffer intermedio a pantalla completa (reduce a la mitad el ancho de banda).
+    if (
+      base.kind !== "group" &&
+      visibleClips.length === 0 &&
+      !hasMask &&
+      base.blend === "source-over" &&
+      base.opacity * base.fill >= 0.999
+    ) {
+      this.renderLayerDirect(out, base, doc, camera, dpr, view, opts);
+      return;
+    }
+
     // La base se pinta en su lienzo; si hay recortes, se acumulan sobre él.
     const layerBuf = this.bufAt(this.contentPool, depth);
     if (!this.renderLayerContent(base, doc, camera, dpr, view, opts, depth)) return;
 
     let content = layerBuf;
-    const visibleClips = clips.filter((c) => this.isVisible(c, doc, opts));
     if (visibleClips.length > 0) {
       const stackBuf = this.bufAt(this.stackPool, depth);
       // Copia de la base al buffer de pila: define la región de recorte.
@@ -226,6 +242,91 @@ export class Compositor {
     out.globalCompositeOperation = base.blend;
     out.drawImage(content.canvas, 0, 0);
     out.restore();
+  }
+
+  /**
+   * Pinta el contenido de una capa simple directamente sobre `out` (sin buffer
+   * intermedio a pantalla completa). Mantiene exactamente el mismo aspecto.
+   */
+  private renderLayerDirect(
+    ctx: CanvasRenderingContext2D,
+    layer: SceneLayer,
+    doc: SceneDocument,
+    camera: Camera,
+    dpr: number,
+    view: Rect,
+    opts: CompositeOptions,
+  ): void {
+    if (layer.kind === "image") {
+      const img = this.getImage(layer.imageSrc ?? "");
+      if (img && img.complete && img.naturalWidth > 0) {
+        camera.applyTo(ctx, dpr);
+        const x = layer.imageX ?? 0;
+        const y = layer.imageY ?? 0;
+        const w = layer.imageW ?? img.naturalWidth;
+        const h = layer.imageH ?? img.naturalHeight;
+        const ang = layer.imageAngle ?? 0;
+        if (Math.abs(ang) < 1e-6) {
+          ctx.drawImage(img, x, y, w, h);
+        } else {
+          ctx.save();
+          ctx.translate(x + w / 2, y + h / 2);
+          ctx.rotate(ang);
+          ctx.drawImage(img, -w / 2, -h / 2, w, h);
+          ctx.restore();
+        }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      return;
+    }
+
+    if (layer.kind === "aqua") {
+      const baked = layer.aquaBaked ? this.getImage(layer.aquaBaked) : null;
+      const rect = layer.aquaRect;
+      if (baked && rect && baked.complete && baked.naturalWidth > 0) {
+        camera.applyTo(ctx, dpr);
+        ctx.drawImage(baked, rect.x, rect.y, rect.w, rect.h);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      const live = opts.aquaCanvas?.(layer.id) ?? null;
+      if (live && live.width > 0) {
+        ctx.drawImage(live, 0, 0, this.w, this.h);
+      }
+      return;
+    }
+
+    if (layer.kind === "raster") {
+      const rect = layer.rasterRect;
+      const live = opts.rasterCanvas?.(layer.id) ?? null;
+      if (rect && live && live.width > 0) {
+        camera.applyTo(ctx, dpr);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "medium";
+        ctx.drawImage(live, rect.x, rect.y, rect.w, rect.h);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      } else if (rect && layer.rasterSrc) {
+        const img = this.getImage(layer.rasterSrc);
+        if (img && img.complete && img.naturalWidth > 0) {
+          camera.applyTo(ctx, dpr);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "medium";
+          ctx.drawImage(img, rect.x, rect.y, rect.w, rect.h);
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+        }
+      }
+      return;
+    }
+
+    // Capa de tinta vectorial
+    const items = doc.layerItems(layer.id);
+    const isActive = layer.id === opts.activeLayerId;
+    const paintingContent = isActive && opts.wet !== null && !opts.maskMode && !opts.wetAsOverlay;
+    camera.applyTo(ctx, dpr);
+    this.paintItems(ctx, items, view);
+    if (paintingContent && opts.wet) {
+      this.paintStroke(ctx, opts.wet, layer.alphaLock);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   /**
@@ -311,7 +412,7 @@ export class Compositor {
       if (rect && live && live.width > 0) {
         camera.applyTo(ctx, dpr);
         ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
+        ctx.imageSmoothingQuality = "medium";
         ctx.drawImage(live, rect.x, rect.y, rect.w, rect.h);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
       } else if (rect && layer.rasterSrc) {
@@ -319,7 +420,7 @@ export class Compositor {
         if (img && img.complete && img.naturalWidth > 0) {
           camera.applyTo(ctx, dpr);
           ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = "high";
+          ctx.imageSmoothingQuality = "medium";
           ctx.drawImage(img, rect.x, rect.y, rect.w, rect.h);
           ctx.setTransform(1, 0, 0, 1, 0, 0);
         }

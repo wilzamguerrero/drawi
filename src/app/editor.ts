@@ -338,8 +338,8 @@ export class Editor {
   private pointer: PointerInput;
   readonly delegatedInk: DelegatedInkController;
   private predictor = new KinematicPredictor();
-  /** Predictor cinemático propio (sin usar `getPredictedEvents` del navegador). */
-  customPredictionEnabled = true;
+  /** Predictor cinemático propio (activable en diagnóstico; apagado por defecto para evitar saltos de punta). */
+  customPredictionEnabled = false;
   private rasterPredictedTip: {
     anchor: PredictedTipPoint;
     points: PredictedTipPoint[];
@@ -353,6 +353,10 @@ export class Editor {
   private wet: WetStroke | null = null;
   /** Pintar sobre la máscara de la capa activa en vez de su contenido. */
   private maskMode = false;
+  /** True cuando el aro del pincel corre como cursor hardware nativo del SO (0 ms de retardo). */
+  private hardwareCursorActive = false;
+  private lastCursorCss = "";
+  private cursorSvgCache = new Map<number, string>();
   /** Capa aislada (modo foco): solo ella se compone; null = todas. */
   private soloLayerId: string | null = null;
   private highlight: Body | null = null;
@@ -380,11 +384,11 @@ export class Editor {
     this.host = host;
     this.history = new History(this.doc);
 
-    // `desynchronized: true` evita la cola de doble/triple búfer del compositor
-    // del navegador, reduciendo 1–2 fotogramas (16–33 ms) de latencia visible.
-    this.inkLayer = new Layer("layer layer-ink", { desynchronized: true });
-    this.wetLayer = new Layer("layer layer-wet", { desynchronized: true });
-    this.overlayLayer = new Layer("layer layer-overlay", { desynchronized: true });
+    // Sin `desynchronized: true` en capas que hacen `clearRect` cada fotograma:
+    // en Chrome/Windows el front-buffer sin sincronizar provoca parpadeos al limpiar.
+    this.inkLayer = new Layer("layer layer-ink");
+    this.wetLayer = new Layer("layer layer-wet");
+    this.overlayLayer = new Layer("layer layer-overlay");
 
     // El campo WebGL rinde a un lienzo fuera de pantalla; el compositor de
     // materia lo vuelca por capa (con su opacidad/fusión) sobre su propio
@@ -422,10 +426,11 @@ export class Editor {
     for (const spec of TOOLS) tools[spec.id] = spec.create();
     this.tools = tools;
 
-    this.delegatedInk = new DelegatedInkController(host);
+    this.delegatedInk = new DelegatedInkController(this.inkLayer.canvas);
     this.pointer = new PointerInput(host, {
       onStart: (s, ev) => this.onStart(s, ev),
       onMove: (samples, predicted, ev) => this.onMove(samples, predicted, ev),
+      onPointerMoveFrame: (ev, s) => this.updateDelegatedInk(ev, s.pressure),
       onEnd: (s) => this.onEnd(s),
       onCancel: () => this.onCancel(),
       onHover: (s) => this.onHover(s),
@@ -437,6 +442,7 @@ export class Editor {
 
     this.observeSize();
     this.bindKeyboard();
+    this.syncHardwareCursor();
     this.start();
   }
 
@@ -1225,11 +1231,11 @@ export class Editor {
     const layer = this.doc.layerById(layerId);
     if (!layer || layer.kind !== "raster" || !layer.rasterRect) return null;
     const rect = layer.rasterRect;
-    // Supermuestreo 2x en pantallas DPR 1 (y nativo hasta 2x en HiDPI) para
-    // definición tipo Photoshop en pinceles finos, acotado a 4096 px.
-    const minDense = Math.max(this.dpr, 2);
-    const scale = clamp(Math.max(this.dpr * this.camera.zoom, minDense), 1, 4);
-    const maxDim = 4096;
+    // Supermuestreo equilibrado 1.5x (2.25x más píxeles en DPR 1, nativo en HiDPI)
+    // acotado a 2560 px para mantener buena nitidez con render < 1.5 ms por frame.
+    const minDense = Math.min(2, Math.max(this.dpr, 1.5));
+    const scale = clamp(Math.max(this.dpr * this.camera.zoom, minDense), 1, 3);
+    const maxDim = 2560;
     let w = Math.max(1, Math.round(rect.w * scale));
     let h = Math.max(1, Math.round(rect.h * scale));
     const over = Math.max(w / maxDim, h / maxDim, 1);
@@ -1671,17 +1677,75 @@ export class Editor {
 
   // ------------------------------------------------------------- comandos
 
+  /**
+   * Sincroniza el cursor hardware nativo del SO (`cursor: url(svg)`).
+   *
+   * Al promover el aro del pincel a un cursor CSS nativo (hasta 120 px de
+   * diámetro, límite de Windows/Chrome), el círculo del pincel se mueve directo
+   * en el plano de hardware del cursor (0 ms de retraso frente a la punta del
+   * lápiz, igual que Photoshop) y reemplaza la cruz por defecto del sistema.
+   * Si el pincel supera 120 px en pantalla, vuelve automáticamente al aro en Canvas.
+   */
+  private syncHardwareCursor(): void {
+    if (this.tempTool) return;
+    const tool = this.tools[this.toolId];
+    const wantsRing = tool.showCursorRing && !this.previewShape;
+    if (!wantsRing) {
+      this.hardwareCursorActive = false;
+      const css = tool.cursor === "none" ? "none" : tool.cursor;
+      if (css !== this.lastCursorCss) {
+        this.lastCursorCss = css;
+        this.host.style.cursor = css;
+      }
+      return;
+    }
+
+    const diam = this.brush.size * this.camera.zoom;
+    // Límite de cursor hardware en Windows/Chrome: 128x128 CSS px.
+    if (diam > 120) {
+      this.hardwareCursorActive = false;
+      if (this.lastCursorCss !== "none") {
+        this.lastCursorCss = "none";
+        this.host.style.cursor = "none";
+      }
+      return;
+    }
+
+    this.hardwareCursorActive = true;
+    const qDiam = Math.max(4, Math.round(diam * 2) / 2);
+    let css = this.cursorSvgCache.get(qDiam);
+    if (!css) {
+      const r = qDiam / 2;
+      const size = Math.min(128, Math.max(12, Math.ceil(qDiam) + 6));
+      const c = Math.floor(size / 2);
+      const svg =
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">` +
+        `<circle cx="${c}" cy="${c}" r="${r.toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.92)" stroke-width="2.2"/>` +
+        `<circle cx="${c}" cy="${c}" r="${r.toFixed(1)}" fill="none" stroke="rgba(18,20,26,0.75)" stroke-width="1"/>` +
+        `<circle cx="${c}" cy="${c}" r="1.1" fill="rgba(18,20,26,0.85)" stroke="rgba(255,255,255,0.9)" stroke-width="0.6"/>` +
+        `</svg>`;
+      css = `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${c} ${c}, crosshair`;
+      if (this.cursorSvgCache.size > 96) this.cursorSvgCache.clear();
+      this.cursorSvgCache.set(qDiam, css);
+    }
+    if (css !== this.lastCursorCss) {
+      this.lastCursorCss = css;
+      this.host.style.cursor = css;
+    }
+  }
+
   setTool(id: ToolId): void {
     if (this.toolId === id) return;
     this.activeTool.onCancel(this.ctx());
     this.toolId = id;
-    this.host.style.cursor = this.tools[id].cursor === "none" ? "none" : this.tools[id].cursor;
+    this.syncHardwareCursor();
     this.overlayLayer.invalidate();
     this.emitState();
   }
 
   setBrush(patch: Partial<BrushSettings>): void {
     this.brush = { ...this.brush, ...patch };
+    if (patch.size !== undefined) this.syncHardwareCursor();
     this.overlayLayer.invalidate();
     this.emitState();
   }
@@ -2905,11 +2969,10 @@ export class Editor {
     this.delegatedInk.update(ev, this.color, diamCss);
   }
 
-  private onStart(s: InputSample, ev?: PointerEvent): void {
+  private onStart(s: InputSample, _ev?: PointerEvent): void {
     const t0 = this.strokeDiag.enabled
       ? this.strokeDiag.onStrokeStart(s, this.camera.width, this.camera.height)
       : 0;
-    this.updateDelegatedInk(ev, s.pressure);
     this.trackPen(s);
     this.cursor = { x: s.x, y: s.y };
     this.activeTool.onDown(this.ctx(), s);
@@ -2919,26 +2982,14 @@ export class Editor {
     }
   }
 
-  private onMove(samples: InputSample[], predicted: InputSample[], ev?: PointerEvent): void {
+  private onMove(samples: InputSample[], predicted: InputSample[], _ev?: PointerEvent): void {
     const t0 = this.strokeDiag.enabled
       ? this.strokeDiag.onStrokeMoveStart(samples, predicted)
       : 0;
     const last = samples[samples.length - 1];
-    this.updateDelegatedInk(ev, last.pressure);
     this.trackPen(last);
     this.cursor = { x: last.x, y: last.y };
-    // Si usamos `pointerrawupdate` (que no trae `getPredictedEvents`) y el
-    // predictor propio está activo, generamos un punto predicho limpio para tinta vectorial.
-    let effectivePredicted = predicted;
-    if (
-      effectivePredicted.length === 0 &&
-      this.customPredictionEnabled &&
-      this.toolId === "brush" &&
-      !this.rasterBrushActive
-    ) {
-      effectivePredicted = [last];
-    }
-    this.activeTool.onMove(this.ctx(), samples, effectivePredicted);
+    this.activeTool.onMove(this.ctx(), samples, predicted);
     this.overlayLayer.invalidate();
     if (t0 > 0) {
       this.strokeDiag.onStrokeProcessed(t0, last.t, this.currentInkTipScreen());
@@ -2973,7 +3024,11 @@ export class Editor {
     }
     const tool = this.activeTool;
     if (tool.onHover) tool.onHover(this.ctx(), s);
-    this.overlayLayer.invalidate();
+    // Si el aro del pincel ya corre como cursor hardware del SO, no hace falta
+    // repintar `overlayLayer` en cada movimiento de hover sin trazado.
+    if (!this.hardwareCursorActive || this.previewShape || this.toolId !== "brush") {
+      this.overlayLayer.invalidate();
+    }
   }
 
   private onGestureStart(g: GestureState): void {
@@ -2995,6 +3050,7 @@ export class Editor {
     this.camera.rotation = this.gestureStart.rotation;
     this.camera.zoomAt(g.cx, g.cy, g.scale);
     this.camera.panByScreen(g.dx, g.dy);
+    this.syncHardwareCursor();
     this.invalidateAll();
   }
 
@@ -3009,6 +3065,7 @@ export class Editor {
     } else {
       this.camera.panByScreen(-e.deltaX, -e.deltaY);
     }
+    this.syncHardwareCursor();
     this.invalidateAll();
     this.emitState();
   }
@@ -3151,6 +3208,7 @@ export class Editor {
       if (HELD_TOOL && e.code === "Space" && this.tempTool !== HELD_TOOL) {
         e.preventDefault();
         this.tempTool = HELD_TOOL;
+        this.lastCursorCss = "grab";
         this.host.style.cursor = "grab";
         return;
       }
@@ -3242,8 +3300,7 @@ export class Editor {
     this.keyUpHandler = (e: KeyboardEvent) => {
       if (HELD_TOOL && e.code === "Space" && this.tempTool === HELD_TOOL) {
         this.tempTool = null;
-        this.host.style.cursor =
-          this.tools[this.toolId].cursor === "none" ? "none" : this.tools[this.toolId].cursor;
+        this.syncHardwareCursor();
       }
     };
 
@@ -3514,7 +3571,9 @@ export class Editor {
           })
         : null,
       activeHandle: null,
-      cursor: showRing || this.previewShape ? this.cursor : null,
+      cursor: this.hardwareCursorActive
+        ? (this.previewShape ? this.cursor : null)
+        : (showRing || this.previewShape ? this.cursor : null),
       cursorRadius: (this.brush.size / 2) * this.camera.zoom,
       stabilizeString: stab,
       previewShape: this.previewShape && this.toolId === "shape" ? this.doc.shape : null,

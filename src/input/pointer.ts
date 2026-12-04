@@ -41,6 +41,8 @@ export interface GestureState {
 export interface PointerHandlers {
   onStart?(s: InputSample, ev: PointerEvent): void;
   onMove?(samples: InputSample[], predicted: InputSample[], ev: PointerEvent): void;
+  /** Siempre se dispara en cada `pointermove` activo (requerido por la Ink API). */
+  onPointerMoveFrame?(ev: PointerEvent, sample: InputSample): void;
   onEnd?(s: InputSample, ev: PointerEvent): void;
   onCancel?(): void;
   onHover?(s: InputSample | null): void;
@@ -69,7 +71,7 @@ interface TrackedPointer {
 }
 
 const DEFAULT_CONFIG: PointerConfig = {
-  prediction: true,
+  prediction: false,
   palmRejection: true,
   palmContactPx: 42,
   touchDraw: true,
@@ -316,21 +318,19 @@ export class PointerInput {
     if (e.pointerId !== this.active) return;
     e.preventDefault();
 
-    // Si `pointerrawupdate` ya entregó las muestras reales al instante, aquí solo
-    // reenviamos predicción (si está activa) para no duplicar muestras reales.
+    const frameSample = this.sample(e);
+    this.handlers.onPointerMoveFrame?.(e, frameSample);
+
+    // Si `pointerrawupdate` ya entregó las muestras reales al instante, NO volver
+    // a inyectar `frameSample` en `onMove`: `frameSample` suele ser anterior al
+    // último `pointerrawupdate` y hacía que la punta saltara hacia atrás y adelante.
     if (this.sawRawUpdate) {
-      if (this.config.prediction && typeof e.getPredictedEvents === "function") {
-        const predicted = e.getPredictedEvents().map((c) => this.sample(c, true));
-        if (predicted.length > 0) {
-          this.handlers.onMove?.([this.sample(e)], predicted, e);
-        }
-      }
       return;
     }
 
     const coalesced = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
     const samples: InputSample[] =
-      coalesced.length > 0 ? coalesced.map((c) => this.sample(c)) : [this.sample(e)];
+      coalesced.length > 0 ? coalesced.map((c) => this.sample(c)) : [frameSample];
 
     let predicted: InputSample[] = [];
     if (this.config.prediction && typeof e.getPredictedEvents === "function") {
