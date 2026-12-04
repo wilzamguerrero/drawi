@@ -16,7 +16,7 @@
   top: 50%;
   z-index: 40;
   display: flex;
-  align-items: center;
+  align-items: stretch;
   /* Plegado: el cajón (ancho --inspector) queda fuera de la ventana a la
      izquierda; solo la parte visible de la tira asoma en el marco. La tira se
      mete 28px dentro del panel (margin-left negativo), de los cuales 20px son
@@ -38,6 +38,8 @@
 
 .dock-drawer {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: var(--inspector, 306px);
   max-height: 82vh;
   /* El SVG de la piel dibuja las olas fuera del recuadro del cajón; no recortar. */
@@ -88,6 +90,7 @@
      al borde— se ve sobre la tira, y a la vez la tira sigue tapando por debajo
      la costura del ondulado (el texto va inset por el padding, no la alcanza). */
   z-index: 3;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   max-height: 82vh;
@@ -156,6 +159,8 @@
 .dock-scroll {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-bottom: 16px;
@@ -184,7 +189,10 @@
 
 /* La página visible; el fundido corto hace que el relevo no sea seco. */
 .dock-page.is-shown {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   animation: dock-page-in 0.3s ease both;
 }
 
@@ -330,6 +338,7 @@
  * (más padding arriba/abajo) para cubrir un tramo mayor de ese borde vivo.
  */
 .dock-tabs {
+  align-self: center;
   position: relative;
   /* Por ENCIMA de la piel ondulante: la tira tapa la costura con su propio
      relleno del mismo color (#161619) que la silueta del panel, así la
@@ -598,11 +607,20 @@
 }
 
 /* --------------------------------------------------------- lista */
+.layers-panel {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .layers-list {
   position: relative;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-height: 0;
   max-height: 440px;
   overflow-y: auto;
   overflow-x: hidden;
