@@ -463,16 +463,17 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding: 10px 8px 6px 14px;
 }
 
 /* --------------------------------------------------------- cabecera */
-/* Fusión + opacidad + relleno + bloqueos de la capa activa. */
+/* Fusión + bloqueos en una sola fila, y Opacidad/Relleno en línea estilo super-panel. */
 .layers-head {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding-bottom: 8px;
-  border-bottom: 1px solid #23232a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 /* Sin capa editable (materia o ninguna): se atenúa y no responde. */
@@ -481,9 +482,118 @@
   pointer-events: none;
 }
 
+.layers-top-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.layers-blend-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.layers-blend-select {
+  width: 100%;
+  height: 26px;
+  padding: 0 24px 0 9px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 6px;
+  color: rgba(255, 255, 255, 0.9);
+  font: 500 11.5px/1 var(--font);
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.layers-blend-select:hover,
+.layers-blend-select:focus {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--accent);
+}
+
+.layers-blend-select option {
+  background: #1a1a1f;
+  color: #e6e8ec;
+}
+
+.layers-blend-chev {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  color: rgba(255, 255, 255, 0.52);
+  pointer-events: none;
+}
+
+.layers-blend-chev svg {
+  width: 12px;
+  height: 12px;
+}
+
 .layers-locks {
   display: flex;
-  gap: 4px;
+  flex: 0 0 auto;
+  gap: 3px;
+}
+
+.layers-locks .btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0;
+  gap: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.layers-locks .btn .btn-glyph {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  line-height: 0;
+}
+
+.layers-locks .btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+/* Sliders en línea (Opacidad / Relleno): palabra + slider + porcentaje */
+.layers-sl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+}
+
+.layers-sl-lbl {
+  flex: 0 0 56px;
+  font: 500 11.5px/1 var(--font);
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.layers-sl-range {
+  flex: 1 1 auto;
+  width: auto !important;
+  min-width: 60px;
+}
+
+.layers-sl-val {
+  flex: 0 0 34px;
+  text-align: right;
+  font: 600 11px/1 var(--mono);
+  color: rgba(255, 255, 255, 0.78);
 }
 
 /* --------------------------------------------------------- lista */
@@ -492,37 +602,39 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 360px;
+  max-height: 440px;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a42 transparent;
 }
 
 .layers-list.is-dragging {
   cursor: grabbing;
 }
 
-/* Cada fila: franja de color · ojo · miniatura · nombre · máscara · asa.
-   Toda la barra arrastra (como en Photoshop), de ahí el cursor de agarre. */
+/* Cada fila compacta: franja de color · ojo · miniatura · nombre · máscara · asa. */
 .layer-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 6px 3px 0;
-  border-radius: 7px;
-  background: #1b1b1f;
+  gap: 5px;
+  padding: 2px 5px 2px 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
   border: 1px solid transparent;
   cursor: grab;
   user-select: none;
   touch-action: none;
+  transition: background-color 0.1s ease, border-color 0.1s ease;
 }
 
 .layer-row:hover {
-  background: #202027;
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .layer-row.is-active {
-  background: #2a3f57;
-  border-color: #5a9fd4;
+  background: rgba(90, 159, 212, 0.22);
+  border-color: rgba(90, 159, 212, 0.7);
 }
 
 /* Los controles de la fila no arrastran: ahí el gesto es un clic. */
@@ -610,15 +722,15 @@
   color: #ffcf5a;
 }
 
-/* Miniatura de la capa. */
+/* Miniatura compacta de la capa. */
 .layer-thumb {
   flex: none;
-  width: 34px;
-  height: 34px;
+  width: 24px;
+  height: 24px;
   border-radius: 4px;
   background:
-    conic-gradient(#3a3a42 0 25%, #2a2a30 0 50%, #3a3a42 0 75%, #2a2a30 0) 0 0 / 12px 12px;
-  border: 1px solid #34343c;
+    conic-gradient(#3a3a42 0 25%, #2a2a30 0 50%, #3a3a42 0 75%, #2a2a30 0) 0 0 / 10px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 /* Glifo de tipo (carpeta / materia) cuando la fila no lleva miniatura. */
@@ -626,14 +738,14 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 24px;
+  height: 24px;
   color: #b7bcc6;
 }
 
 .layer-kind svg {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
 }
 
 /* Nombre de la capa. */
@@ -643,7 +755,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 500 12px/1.3 var(--font);
+  font: 500 11.5px/1.25 var(--font);
   color: #e6e8ec;
 }
 
@@ -753,11 +865,39 @@
   display: flex;
   gap: 4px;
   padding-top: 8px;
-  border-top: 1px solid #23232a;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.layers-footer .ctrl {
-  flex: 1 1 auto;
+.layers-footer .btn {
+  display: grid;
+  place-items: center;
+  flex: 1 1 0;
+  height: 26px;
+  min-width: 0;
+  padding: 0;
+  gap: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.layers-footer .btn .btn-glyph {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  line-height: 0;
+}
+
+.layers-footer .btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.layers-footer .btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
 }
 
 /* --------------------------------------------------------- menú contextual */

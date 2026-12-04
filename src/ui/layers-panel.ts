@@ -12,7 +12,7 @@ import { transformCtx } from "../core/mat2d";
 import { cssRgba, hexToRgb } from "../core/color";
 import { polygonToPath2D } from "../stroke/outline";
 import type { InkItem } from "../scene/types";
-import { button, slider, select } from "./controls";
+import { button } from "./controls";
 import { clear, el, setClass } from "./dom";
 import { icon } from "./icons";
 import { LIGHT_LABELS } from "../scene3d/lights";
@@ -63,10 +63,10 @@ export class LayersPanel {
   private signature = "";
   private thumbRevision = -1;
 
-  // Cabecera: propiedades de la capa activa.
-  private blendSel!: ReturnType<typeof select<BlendMode>>;
-  private opacity!: ReturnType<typeof slider>;
-  private fill!: ReturnType<typeof slider>;
+  // Cabecera: propiedades de la capa activa (estilo compacto unificado con el super-panel).
+  private blendSel!: { set(v: BlendMode): void };
+  private opacity!: { set(v: number): void };
+  private fill!: { set(v: number): void };
   private lockBtn!: ReturnType<typeof button>;
   private alphaBtn!: ReturnType<typeof button>;
   private maskModeBtn!: ReturnType<typeof button>;
@@ -97,25 +97,88 @@ export class LayersPanel {
   // ----------------------------------------------------------- cabecera
   private buildHead(): HTMLElement {
     const ed = this.editor;
-    this.blendSel = select<BlendMode>({
-      label: "Fusión",
-      options: BLEND_ORDER.map((b) => ({ value: b, label: BLEND_LABELS[b] })),
-      value: "source-over",
-      onChange: (v) => this.editActive((id) => ed.setLayer(id, { blend: v })),
+
+    // Fila 1: Fusión (desplegable compacto estilo super-panel) + bloqueos al frente.
+    const blendSelect = el("select", {
+      class: "layers-blend-select",
+      title: "Modo de fusión de la capa",
+      aria: { label: "Modo de fusión" },
+    }) as HTMLSelectElement;
+    for (const b of BLEND_ORDER) {
+      blendSelect.appendChild(el("option", { value: b, text: BLEND_LABELS[b] }));
+    }
+    blendSelect.value = "source-over";
+    blendSelect.addEventListener("change", () => {
+      this.editActive((id) => ed.setLayer(id, { blend: blendSelect.value as BlendMode }));
     });
-    this.opacity = slider({
-      label: "Opacidad", min: 0, max: 100, step: 1, unit: "%", value: 100,
-      onInput: (v) => this.editActive((id) => ed.setLayer(id, { opacity: v / 100 })),
+    this.blendSel = {
+      set(v: BlendMode) {
+        if (blendSelect.value !== v) blendSelect.value = v;
+      },
+    };
+    const blendWrap = el("div", { class: "layers-blend-wrap" }, [
+      blendSelect,
+      el("span", { class: "layers-blend-chev", html: icon("chevron"), aria: { hidden: "true" } }),
+    ]);
+
+    this.lockBtn = button({
+      iconName: "lock",
+      title: "Bloquear capa",
+      onClick: () => this.editActive((id) => ed.setLayer(id, { locked: !this.active()?.locked })),
     });
-    this.fill = slider({
-      label: "Relleno", min: 0, max: 100, step: 1, unit: "%", value: 100,
-      onInput: (v) => this.editActive((id) => ed.setLayer(id, { fill: v / 100 })),
+    this.alphaBtn = button({
+      iconName: "droplet",
+      title: "Bloquear transparencia (alfa)",
+      onClick: () => this.editActive((id) => ed.setLayer(id, { alphaLock: !this.active()?.alphaLock })),
     });
-    this.lockBtn = button({ iconName: "lock", title: "Bloquear capa", onClick: () => this.editActive((id) => ed.setLayer(id, { locked: !this.active()?.locked })) });
-    this.alphaBtn = button({ iconName: "droplet", title: "Bloquear transparencia (alfa)", onClick: () => this.editActive((id) => ed.setLayer(id, { alphaLock: !this.active()?.alphaLock })) });
-    this.maskModeBtn = button({ iconName: "mask", title: "Pintar la máscara de la capa (Esc para salir)", onClick: () => ed.toggleMaskMode() });
+    this.maskModeBtn = button({
+      iconName: "mask",
+      title: "Pintar la máscara de la capa (Esc para salir)",
+      onClick: () => ed.toggleMaskMode(),
+    });
     const locks = el("div", { class: "layers-locks" }, [this.lockBtn.el, this.alphaBtn.el, this.maskModeBtn.el]);
-    return el("div", { class: "layers-head" }, [this.blendSel.el, this.opacity.el, this.fill.el, locks]);
+    const topRow = el("div", { class: "layers-top-row" }, [blendWrap, locks]);
+
+    // Filas 2 y 3: Opacidad y Relleno en línea (palabra + slider + valor, igual al super-panel).
+    const makeInlineSlider = (label: string, onInput: (v: number) => void) => {
+      const lbl = el("span", { class: "layers-sl-lbl", text: label });
+      const range = el("input", {
+        class: "cmd-num-range layers-sl-range",
+        type: "range",
+        min: 0,
+        max: 100,
+        step: 1,
+        value: "100",
+        aria: { label },
+      }) as HTMLInputElement;
+      const valEl = el("span", { class: "layers-sl-val", text: "100%" });
+      const paint = (v: number): void => {
+        range.style.setProperty("--fill", `${Math.max(0, Math.min(100, v))}%`);
+        valEl.textContent = `${Math.round(v)}%`;
+      };
+      paint(100);
+      range.addEventListener("input", () => {
+        const v = Number(range.value);
+        paint(v);
+        onInput(v);
+      });
+      const row = el("div", { class: "layers-sl-row" }, [lbl, range, valEl]);
+      return {
+        el: row,
+        set(v: number) {
+          const clamped = Math.max(0, Math.min(100, Math.round(v)));
+          if (document.activeElement !== range) range.value = String(clamped);
+          paint(clamped);
+        },
+      };
+    };
+
+    const opCtrl = makeInlineSlider("Opacidad", (v) => this.editActive((id) => ed.setLayer(id, { opacity: v / 100 })));
+    const fillCtrl = makeInlineSlider("Relleno", (v) => this.editActive((id) => ed.setLayer(id, { fill: v / 100 })));
+    this.opacity = opCtrl;
+    this.fill = fillCtrl;
+
+    return el("div", { class: "layers-head" }, [topRow, opCtrl.el, fillCtrl.el]);
   }
 
   // ------------------------------------------------------------ pie

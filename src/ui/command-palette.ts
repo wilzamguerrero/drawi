@@ -164,6 +164,7 @@ export class CommandPalette {
   private activeIndex = -1;
   private query = "";
   private hideTimer = 0;
+  private enterTimer = 0;
 
   // Widgets persistentes para no perder el estado de arrastre.
   private colorPicker: ColorPicker | null = null;
@@ -336,6 +337,7 @@ export class CommandPalette {
   show(): void {
     if (this.open) return;
     window.clearTimeout(this.hideTimer);
+    window.clearTimeout(this.enterTimer);
     this.el.hidden = false;
     this.open = true;
 
@@ -348,20 +350,26 @@ export class CommandPalette {
     this.topEdge.start();
     for (const e of this.cardEdges) e.start();
 
+    this.el.classList.remove("is-closing");
     if (prefersReducedMotion()) {
       this.el.classList.add("is-visible");
       this.focusInput();
       return;
     }
 
+    this.el.classList.add("is-entering");
     void this.el.offsetWidth;
     this.el.classList.add("is-visible");
+    this.enterTimer = window.setTimeout(() => {
+      this.el.classList.remove("is-entering");
+    }, 460);
     requestAnimationFrame(() => this.focusInput());
   }
 
   hide(): void {
     if (!this.open) return;
     this.open = false;
+    window.clearTimeout(this.enterTimer);
     this.input.blur();
     if (document.activeElement instanceof HTMLElement && this.el.contains(document.activeElement)) {
       document.activeElement.blur();
@@ -369,17 +377,21 @@ export class CommandPalette {
 
     this.topEdge.stop();
     for (const e of this.cardEdges) e.stop();
-    this.el.classList.remove("is-visible");
+    this.el.classList.remove("is-visible", "is-entering");
 
     if (prefersReducedMotion()) {
       this.el.hidden = true;
       return;
     }
 
+    this.el.classList.add("is-closing");
     window.clearTimeout(this.hideTimer);
     this.hideTimer = window.setTimeout(() => {
-      if (!this.open) this.el.hidden = true;
-    }, 180);
+      if (!this.open) {
+        this.el.hidden = true;
+        this.el.classList.remove("is-closing");
+      }
+    }, 280);
   }
 
   /** Reconstruye el tablero preservando scroll cuando cambia un modo contextual en vivo. */
@@ -561,6 +573,33 @@ export class CommandPalette {
         }
       }
       cols[targetCol].appendChild(card);
+
+      // Dirección y retardo de ensamblado dinámico según columna y posición:
+      // izquierda entra desde la izquierda, centro desde abajo, derecha desde la derecha.
+      let enterX = 0;
+      let enterY = 34;
+      if (colCount >= 3) {
+        if (targetCol === 0) {
+          enterX = -46;
+          enterY = renderedCards < colCount ? -14 : 22;
+        } else if (targetCol === 2) {
+          enterX = 46;
+          enterY = renderedCards < colCount ? -14 : 22;
+        } else {
+          enterX = 0;
+          enterY = renderedCards < colCount ? -26 : 42;
+        }
+      } else if (colCount === 2) {
+        enterX = targetCol === 0 ? -40 : 40;
+        enterY = 18;
+      } else {
+        enterX = renderedCards % 2 === 0 ? -28 : 28;
+        enterY = 22;
+      }
+      card.style.setProperty("--enter-x", `${enterX}px`);
+      card.style.setProperty("--enter-y", `${enterY}px`);
+      card.style.setProperty("--enter-delay", `${Math.min(renderedCards, 7) * 26}ms`);
+      card.style.setProperty("--exit-delay", `${Math.min(renderedCards, 6) * 16}ms`);
 
       // Peso estimado para equilibrar columnas sin causar forced reflow por cada tarjeta.
       const collapsed = !isSearching && this.collapsedModules.has(spec.id);
