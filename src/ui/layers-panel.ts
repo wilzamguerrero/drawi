@@ -559,7 +559,8 @@ export class LayersPanel {
       if (l) this.editName(l, name);
     });
     const grip = el("span", { class: "layer-grip", html: icon("grip"), title: "Arrastra la fila para reordenar" });
-    const badges = el("span", { class: "layer-badges" });
+    const lockBadge = el("span", { class: "layer-lock-ico", html: icon("lock"), title: "Capa protegida" });
+    const badges = el("span", { class: "layer-badges" }, [lockBadge]);
 
     const kindIcon =
       layer.kind === "group"

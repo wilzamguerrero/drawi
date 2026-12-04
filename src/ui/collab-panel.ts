@@ -49,6 +49,7 @@ export class CollabPanel {
   private revealTimer = 0;
 
   private open = false;
+  private lastStatus: CollabStatus = "disconnected";
   private applyingRemote = false;
   private commitTimer = 0;
   private localDrawing = false;
@@ -67,16 +68,23 @@ export class CollabPanel {
 
     this.client = new CollaborationClient({
       onStatus: (status, detail) => {
+        const prev = this.lastStatus;
+        this.lastStatus = status;
         this.syncTrigger();
         this.renderPanel(detail);
         if (status === "connected" || status === "local") {
+          this.applyThemeAccent(this.client.currentProfile.color);
           this.tagOwnedLayers();
           this.enforceLayerLocks();
           this.editor.status(
             status === "connected"
               ? `Sala "${this.client.currentRoom}" conectada`
-              : `Sala "${this.client.currentRoom}" activa (modo local)`,
+              : `Sala "${this.client.currentRoom}" activa`,
           );
+        } else if (status === "connecting" && (prev === "connected" || prev === "local")) {
+          this.showInfoToast(detail || "Conexión perdida · reconectando…", "#f59e0b");
+        } else if (status === "disconnected" && (prev === "connected" || prev === "local")) {
+          this.applyThemeAccent(null);
         }
       },
       onPeersChange: (peers) => {
@@ -187,12 +195,39 @@ export class CollabPanel {
 
     this.syncTrigger();
     this.renderPanel();
+  }
 
-    // Auto-conexión si la URL trae `?room=<id>`
-    const urlRoom = new URLSearchParams(window.location.search).get("room");
-    if (urlRoom && urlRoom.trim()) {
-      void this.joinRoom(urlRoom.trim());
+  /** Conecta desde el splash de invitación (o externamente) aplicando nombre, color y tema. */
+  joinWithProfile(roomId: string, name?: string, color?: string): void {
+    if (name || color) {
+      this.client.updateProfile({
+        ...(name ? { name } : {}),
+        ...(color ? { color } : {}),
+      });
     }
+    this.applyThemeAccent(this.client.currentProfile.color);
+    void this.joinRoom(roomId);
+  }
+
+  /** Tiñe el color de acento global de la UI con tu color de sala (o restaura el azul). */
+  private applyThemeAccent(hex: string | null): void {
+    const root = document.documentElement;
+    if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) {
+      root.classList.remove("has-collab-accent");
+      root.style.removeProperty("--accent");
+      root.style.removeProperty("--accent-soft");
+      root.style.removeProperty("--collab-accent");
+      root.style.removeProperty("--collab-accent-bg");
+      return;
+    }
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    root.classList.add("has-collab-accent");
+    root.style.setProperty("--accent", hex);
+    root.style.setProperty("--accent-soft", `rgba(${r}, ${g}, ${b}, 0.22)`);
+    root.style.setProperty("--collab-accent", hex);
+    root.style.setProperty("--collab-accent-bg", `rgba(${r}, ${g}, ${b}, 0.34)`);
   }
 
   private bindStageInput(stage: HTMLElement): void {
@@ -491,8 +526,11 @@ export class CollabPanel {
   }
 
   private leaveRoom(): void {
+    const room = this.client.currentRoom;
     this.client.disconnect();
     this.overlay.clear();
+    this.grantedLayers.clear();
+    this.applyThemeAccent(null);
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete("room");
@@ -500,6 +538,7 @@ export class CollabPanel {
     } catch {}
     this.syncTrigger();
     this.renderPanel();
+    this.showInfoToast(room ? `Saliste de la sala «${room}»` : "Sesión colaborativa finalizada", "#9ca3af");
     this.editor.status("Desconectado de la sala colaborativa");
   }
 
@@ -610,7 +649,7 @@ export class CollabPanel {
       ]),
     );
 
-    // Perfil (Nombre + Color de cursor)
+    // Perfil minimalista: Nombre + Color Picker nativo + 5 colores rápidos
     const nameInp = el("input", {
       class: "collab-input",
       type: "text",
@@ -620,63 +659,78 @@ export class CollabPanel {
     nameInp.addEventListener("keydown", (e) => e.stopPropagation());
     nameInp.addEventListener("change", () => this.client.updateProfile({ name: nameInp.value }));
 
+    const pickerWrap = el("label", { class: "collab-picker-wrap", title: "Elegir cualquier color" });
+    pickerWrap.style.background = prof.color;
+    const pickerInp = el("input", { class: "collab-picker-input", type: "color", value: prof.color });
+    pickerWrap.appendChild(pickerInp);
+
+    const onColorPick = (hex: string, commit: boolean): void => {
+      pickerWrap.style.background = hex;
+      this.client.updateProfile({ color: hex });
+      if (this.client.isActive) {
+        this.applyThemeAccent(hex);
+        this.tagOwnedLayers();
+        if (commit) this.scheduleCommit(30);
+      }
+      if (commit) this.renderPanel(detail);
+    };
+    pickerInp.addEventListener("input", () => onColorPick(pickerInp.value, false));
+    pickerInp.addEventListener("change", () => onColorPick(pickerInp.value, true));
+
     const swatches = el("div", { class: "collab-swatches" });
     for (const hex of SWATCH_COLORS) {
       const sw = el("button", {
-        class: `collab-sw${prof.color === hex ? " is-active" : ""}`,
+        class: `collab-sw${prof.color.toLowerCase() === hex.toLowerCase() ? " is-active" : ""}`,
         type: "button",
         title: hex,
       });
       sw.style.background = hex;
-      sw.addEventListener("click", () => {
-        this.client.updateProfile({ color: hex });
-        this.tagOwnedLayers();
-        this.scheduleCommit(30);
-        this.renderPanel(detail);
-      });
+      sw.addEventListener("click", () => onColorPick(hex, true));
       swatches.appendChild(sw);
     }
 
     this.panelContentEl.appendChild(
       el("div", { class: "collab-sec" }, [
-        el("label", { class: "collab-lbl", text: "Tu cursor" }),
-        nameInp,
+        el("div", { class: "collab-profile-row" }, [nameInp, pickerWrap]),
         swatches,
       ]),
     );
 
-    // Estado de sala
+    // Estado de sala minimalista con iconos
     if (active || status === "connecting") {
       const roomCode = this.client.currentRoom;
       const modeText =
         status === "connected"
-          ? "En línea · tiempo real"
+          ? "En vivo"
           : status === "local"
-            ? "Modo local (pestañas)"
+            ? "Local"
             : detail || "Conectando…";
 
       const copyBtn = el("button", {
-        class: "collab-primary",
+        class: "collab-ico-btn collab-ico-accent",
         type: "button",
-        text: "Copiar enlace",
+        title: "Copiar enlace de invitación",
+        html: icon("duplicate"),
       });
       copyBtn.addEventListener("click", () => {
         const url = new URL(window.location.href);
         url.searchParams.set("room", roomCode);
         void navigator.clipboard?.writeText(url.toString());
+        this.showInfoToast("Enlace de sala copiado", prof.color);
         this.editor.status("Enlace de sala copiado");
       });
 
       const leaveBtn = el("button", {
-        class: "collab-danger",
+        class: "collab-ico-btn collab-ico-danger",
         type: "button",
-        text: "Salir",
+        title: "Salir de la sala",
+        html: icon("close"),
       });
       leaveBtn.addEventListener("click", () => this.leaveRoom());
 
       const peersWrap = el("div", { class: "collab-peers" });
-      const allPeers: Array<{ name: string; color: string; self?: boolean }> = [
-        { name: `${prof.name} (tú)`, color: prof.color, self: true },
+      const allPeers: Array<{ name: string; color: string }> = [
+        { name: `${prof.name} (tú)`, color: prof.color },
         ...this.client.peerList.map((p: CollabPeer) => ({ name: p.name, color: p.color })),
       ];
       for (const p of allPeers) {
@@ -689,40 +743,48 @@ export class CollabPanel {
 
       this.panelContentEl.appendChild(
         el("div", { class: "collab-sec collab-room-card" }, [
-          el("div", { class: "collab-room-top" }, [
-            el("span", { class: "collab-room-code", text: `Sala: ${roomCode}` }),
-            el("span", { class: "collab-room-mode", text: modeText }),
+          el("div", { class: "collab-room-bar" }, [
+            el("div", { class: "collab-room-top" }, [
+              el("span", { class: "collab-room-code", text: roomCode }),
+              el("span", { class: "collab-room-mode", text: modeText }),
+            ]),
+            el("div", { class: "collab-ico-group" }, [copyBtn, leaveBtn]),
           ]),
           peersWrap,
-          el("div", { class: "collab-btn-row" }, [copyBtn, leaveBtn]),
         ]),
       );
     } else {
       const roomInp = el("input", {
         class: "collab-input",
         type: "text",
-        placeholder: "Código de sala (ej. estudio1)",
+        placeholder: "Código de sala…",
       });
       roomInp.addEventListener("keydown", (e) => {
         e.stopPropagation();
         if (e.key === "Enter" && roomInp.value.trim()) void this.joinRoom(roomInp.value);
       });
 
-      const joinBtn = el("button", { class: "collab-ghost", type: "button", text: "Unirse" });
+      const joinBtn = el("button", {
+        class: "collab-ico-btn",
+        type: "button",
+        title: "Unirse a la sala",
+        html: icon("arrowUp"),
+      });
       joinBtn.addEventListener("click", () => {
         if (roomInp.value.trim()) void this.joinRoom(roomInp.value);
       });
 
       const createBtn = el("button", {
-        class: "collab-primary",
+        class: "collab-primary collab-create-btn",
         type: "button",
-        text: "Crear nueva sala",
-      });
+      }, [
+        el("span", { class: "collab-btn-ico", html: icon("plus") }),
+        el("span", { text: "Nueva sala" }),
+      ]);
       createBtn.addEventListener("click", () => void this.joinRoom(randomRoomCode()));
 
       this.panelContentEl.appendChild(
         el("div", { class: "collab-sec" }, [
-          el("label", { class: "collab-lbl", text: "Sala colaborativa" }),
           el("div", { class: "collab-btn-row" }, [roomInp, joinBtn]),
           createBtn,
         ]),
@@ -740,6 +802,7 @@ export class CollabPanel {
     this.offDirty?.();
     for (const d of this.stageDisposers) d();
     this.client.disconnect();
+    this.applyThemeAccent(null);
     this.overlay.dispose();
     this.fx.clear();
     this.panelEdge.dispose();

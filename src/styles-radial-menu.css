@@ -188,10 +188,10 @@
    cada sector por el que se avanzó. Marca "por dónde fui" sin cruzar los anillos. */
 .rm-onpath-mark {
   fill: none;
-  stroke: rgba(90, 159, 212, 0.95);
+  stroke: var(--accent);
   stroke-width: 4;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 4px rgba(90, 159, 212, 0.55));
+  filter: drop-shadow(0 0 4px var(--accent-glow));
   pointer-events: none;
 }
 
@@ -219,7 +219,7 @@
     stroke: #161619;
   }
   100% {
-    fill: #5a9fd4;
+    fill: var(--accent);
     stroke: #eaf3fb;
     stroke-width: 5;
   }
@@ -243,14 +243,14 @@
 
 .rm-sector.is-dial.is-hover {
   fill: #202027;
-  stroke: #5a9fd4;
+  stroke: var(--accent);
   stroke-width: 4;
 }
 
 /* Arco de relleno: crece desde el inicio del sector hasta el valor actual. */
 .rm-dial-fill {
-  fill: #35618c;
-  stroke: #35618c;
+  fill: var(--accent-bg);
+  stroke: var(--accent-bg);
   stroke-width: 4;
   stroke-linejoin: round;
   pointer-events: none;
@@ -263,7 +263,7 @@
   stroke: #eaf3fb;
   stroke-width: 4;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 4px rgba(90, 159, 212, 0.7));
+  filter: drop-shadow(0 0 4px var(--accent-glow));
   pointer-events: none;
 }
 
@@ -473,7 +473,7 @@
   display: none;
   width: 20px;
   height: 20px;
-  color: rgba(90, 159, 212, 0.9);
+  color: var(--accent);
   opacity: 0;
   transition: opacity 0.15s ease-out;
 }

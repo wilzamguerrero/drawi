@@ -28,7 +28,10 @@
   --muted: #a0a0a0;
   --muted-2: #767676;
   --accent: #5a9fd4;
-  --accent-soft: rgba(90, 159, 212, 0.18);
+  --accent-soft: color-mix(in srgb, var(--accent) 20%, transparent);
+  --accent-bg: color-mix(in srgb, var(--accent) 44%, #161619);
+  --accent-border: color-mix(in srgb, var(--accent) 72%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent) 55%, transparent);
   --hot: #ffb347;
   --danger: #e06c6c;
   --ok: #5fc99a;
@@ -2881,8 +2884,8 @@ body {
 }
 
 .v3d-pbtn.is-active {
-  background: #35618c;
-  border-color: #5a9fd4;
+  background: var(--accent-bg);
+  border-color: var(--accent);
   color: #ffffff;
 }
 
@@ -2920,7 +2923,7 @@ body {
   width: 11px;
   height: 11px;
   border-radius: 3px;
-  background: #60a5fa;
+  background: var(--accent);
   border: 1px solid rgba(255, 255, 255, 0.4);
   cursor: pointer;
 }
@@ -2929,7 +2932,7 @@ body {
   width: 11px;
   height: 11px;
   border-radius: 3px;
-  background: #60a5fa;
+  background: var(--accent);
   border: 1px solid rgba(255, 255, 255, 0.4);
   cursor: pointer;
 }

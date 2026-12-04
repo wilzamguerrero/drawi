@@ -631,6 +631,11 @@ export class App {
     this.autosaveTimer = window.setTimeout(() => autosave(this.editor), 1500);
   }
 
+  /** Conecta a una sala colaborativa desde el splash de invitación con nombre y color elegidos. */
+  joinCollabRoom(roomId: string, name?: string, color?: string): void {
+    this.collab.joinWithProfile(roomId, name, color);
+  }
+
   startStatusPolling(): void {
     const tick = (): void => {
       this.statusBar.update(this.editor.state);

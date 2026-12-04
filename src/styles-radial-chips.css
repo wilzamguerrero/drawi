@@ -64,14 +64,14 @@
 }
 
 .rm-chip-sector:hover {
-  fill: #35618c;
-  stroke: #5a9fd4;
+  fill: var(--accent-bg);
+  stroke: var(--accent);
 }
 
 /* Relleno + aguja del dial: mismo look que en el menú (.rm-dial-*). */
 .rm-chip-fill {
-  fill: #35618c;
-  stroke: #35618c;
+  fill: var(--accent-bg);
+  stroke: var(--accent-bg);
   stroke-width: 4;
   stroke-linejoin: round;
   pointer-events: none;
@@ -83,7 +83,7 @@
   stroke: #eaf3fb;
   stroke-width: 4;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 4px rgba(90, 159, 212, 0.7));
+  filter: drop-shadow(0 0 4px var(--accent-glow));
   pointer-events: none;
 }
 
@@ -152,7 +152,7 @@
   padding: 4px 9px;
   border-radius: 7px;
   background: rgba(22, 22, 25, 0.94);
-  border: 1px solid rgba(90, 159, 212, 0.55);
+  border: 1px solid var(--accent-border);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   white-space: nowrap;
   opacity: 0;

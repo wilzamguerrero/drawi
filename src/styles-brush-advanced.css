@@ -153,8 +153,8 @@
 }
 
 .badv-foot-btn.is-accent {
-  background: #23385d;
-  border-color: #4f8cff;
+  background: var(--accent-bg);
+  border-color: var(--accent);
   color: #eef4ff;
 }
 
@@ -244,8 +244,8 @@
 }
 
 .pcurve-preset.is-active {
-  background: #264170;
-  border-color: #4f8cff;
+  background: var(--accent-bg);
+  border-color: var(--accent);
   color: #eef4ff;
 }
 
@@ -282,14 +282,14 @@
 
 .pcurve-line {
   fill: none;
-  stroke: #58a6ff;
+  stroke: var(--accent);
   stroke-width: 2.2;
   stroke-linecap: round;
 }
 
 .pcurve-handle {
   fill: #15151a;
-  stroke: #58a6ff;
+  stroke: var(--accent);
   stroke-width: 2.2;
 }
 

@@ -194,8 +194,8 @@
 }
 
 .cmd-qbtn.is-active {
-  background: #35618c;
-  border-color: #5a9fd4;
+  background: var(--accent-bg);
+  border-color: var(--accent);
   color: #fff;
 }
 
@@ -377,8 +377,8 @@
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: #8cc9ff;
-  background: rgba(90, 159, 212, 0.2);
-  border: 1px solid rgba(90, 159, 212, 0.45);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
   padding: 3px 6px;
   border-radius: 4px;
 }
@@ -467,8 +467,8 @@
 }
 
 .cmd-mode-btn.is-active {
-  background: #35618c;
-  border-color: #5a9fd4;
+  background: var(--accent-bg);
+  border-color: var(--accent);
   color: #fff;
 }
 
@@ -748,7 +748,7 @@
 }
 
 .cmd-dyn-btn.is-on {
-  background: rgba(90, 159, 212, 0.25);
+  background: var(--accent-soft);
   border-color: var(--accent);
   color: #8cc9ff;
 }
@@ -939,14 +939,14 @@
 }
 
 .cmd-toggle.is-on {
-  background: rgba(90, 159, 212, 0.26);
+  background: var(--accent-soft);
   border-color: var(--accent);
 }
 
 .cmd-toggle.is-on .cmd-toggle-knob {
   transform: translateX(14px);
   background: var(--accent);
-  box-shadow: 0 0 8px rgba(90, 159, 212, 0.5);
+  box-shadow: 0 0 8px var(--accent-glow);
 }
 
 .cmd-choice {
