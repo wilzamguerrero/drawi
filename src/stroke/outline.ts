@@ -107,11 +107,62 @@ const circlePolygon = (p: StrokePoint, quality: number): Polygon => {
  * lado interior los resuelve el relleno nonzero, que es mas rapido y robusto
  * que calcular las autointersecciones.
  */
+/**
+ * Suavizado espacial sin latencia (Laplaciano preservando esquinas y extremos).
+ *
+ * A diferencia de un filtro temporal (EMA/cuerda), NO retrasa la punta del lápiz:
+ * los extremos `0` y `n-1` quedan intactos en la posición exacta del cursor, y
+ * solo se limpian las micro-ondulaciones de los vértices interiores detrás de la
+ * punta. Si hay una esquina marcada (`dot < 0.2`), el peso cae a 0 para no
+ * redondear ángulos intencionales.
+ */
+function smoothCenterline(points: readonly StrokePoint[], passes = 2): StrokePoint[] {
+  const n = points.length;
+  if (n < 3) return points.slice();
+  let cur: StrokePoint[] = points.slice();
+  for (let pass = 0; pass < passes; pass++) {
+    const next: StrokePoint[] = new Array(n);
+    next[0] = cur[0];
+    next[n - 1] = cur[n - 1];
+    for (let i = 1; i < n - 1; i++) {
+      const a = cur[i - 1];
+      const b = cur[i];
+      const c = cur[i + 1];
+      const dx1 = b.x - a.x;
+      const dy1 = b.y - a.y;
+      const dx2 = c.x - b.x;
+      const dy2 = c.y - b.y;
+      const l1 = Math.hypot(dx1, dy1);
+      const l2 = Math.hypot(dx2, dy2);
+      // Preserva esquinas agudas: cuando el giro es muy cerrado, no suaviza ese vértice.
+      let w = 0.5;
+      if (l1 > 1e-4 && l2 > 1e-4) {
+        const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2);
+        if (dot < 0.25) w = Math.max(0, ((dot + 0.35) / 0.6) * 0.35);
+      }
+      const mx = (a.x + c.x) * 0.5;
+      const my = (a.y + c.y) * 0.5;
+      const mr = (a.r + c.r) * 0.5;
+      next[i] = {
+        x: b.x + (mx - b.x) * w,
+        y: b.y + (my - b.y) * w,
+        r: Math.max(0.03, b.r + (mr - b.r) * (w * 0.6)),
+        p: b.p,
+        v: b.v,
+        a: b.a,
+        t: b.t,
+      };
+    }
+    cur = next;
+  }
+  return cur;
+}
+
 export function strokeOutline(points: readonly StrokePoint[], options?: Partial<OutlineOptions>): Polygon {
   const opts = { ...DEFAULT_OPTS, ...options };
-  // Splat es intencionadamente facetado; el resto se resamplea para que las
-  // curvas rápidas (mouse a pantalla completa, pocos eventos) no se vean como rectas.
-  const base = opts.splat ? points : resampleStroke(points);
+  // Splat es intencionadamente facetado; el resto aplica suavizado espacial sin
+  // latencia detrás de la punta + Catmull-Rom centrípeto para curvas limpias.
+  const base = opts.splat ? points : resampleStroke(smoothCenterline(points, 2));
   const pts = dedupe(base);
   if (pts.length === 0) return [];
   if (pts.length === 1) return circlePolygon(pts[0], opts.arcQuality);

@@ -123,11 +123,13 @@ export class StrokeBuilder {
     this.amt = clamp01(st.smoothAmount ?? st.smoothing ?? 0.35);
     this.catchUp = !!st.smoothCatchUp;
     this.stringLen = clamp01((st as unknown as { stringLength?: number }).stringLength ?? st.smoothAmount ?? 0.35);
-    // One-Euro now only lightly removes sensor jitter (fixed low smoothing).
-    // The artistic smoothing is handled by the mode/amount above (LZ-style).
+    // One-Euro ultra-rápido: solo limpia ruido de muy alta frecuencia sin meter
+    // retraso en la punta; el suavizado visual fino lo hace `smoothCenterline`
+    // detrás de la punta con 0 px de latencia.
     const hasPen = s.pressure >= 0 || s.tilt !== 0;
-    const jSm = hasPen ? 0.18 : 0.12;
-    this.filter.configure(lerp(20, 6, jSm), 0.06 + jSm * 0.08);
+    this.filter.configure(hasPen ? 12 : 14, hasPen ? 0.45 : 0.5);
+    this.filter.fx.dCutoff = 10;
+    this.filter.fy.dCutoff = 10;
     // Init mode state at s
     this.psX = s.x; this.psY = s.y;
     this.maQ = [{ x: s.x, y: s.y }];
@@ -273,7 +275,9 @@ export class StrokeBuilder {
     const hasPenV = s.pressure >= 0 || s.tilt !== 0;
     const rawStep = Math.hypot(s.x - this.lastRawX, s.y - this.lastRawY) * this.zoom;
     const instant = rawStep / dtMs;
-    this.speed = damp(this.speed, instant, hasPenV ? 26 : 32, dt);
+    // Suavizado más estable de velocidad: evita ondulaciones de grosor en diagonales
+    // rápidas cuando el navegador agrupa eventos en lotes de 4..16 ms.
+    this.speed = damp(this.speed, instant, hasPenV ? 12 : 16, dt);
     this.lastRawX = s.x;
     this.lastRawY = s.y;
 

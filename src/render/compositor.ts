@@ -310,12 +310,16 @@ export class Compositor {
       const live = opts.rasterCanvas?.(layer.id) ?? null;
       if (rect && live && live.width > 0) {
         camera.applyTo(ctx, dpr);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
         ctx.drawImage(live, rect.x, rect.y, rect.w, rect.h);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
       } else if (rect && layer.rasterSrc) {
         const img = this.getImage(layer.rasterSrc);
         if (img && img.complete && img.naturalWidth > 0) {
           camera.applyTo(ctx, dpr);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
           ctx.drawImage(img, rect.x, rect.y, rect.w, rect.h);
           ctx.setTransform(1, 0, 0, 1, 0, 0);
         }

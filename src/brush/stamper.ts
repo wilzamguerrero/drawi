@@ -1,5 +1,6 @@
 import { clamp01 } from "../core/math";
 import { Rng } from "../core/rng";
+import { pickTipMip, type TipPyramid } from "./tip";
 
 /**
  * Estampado ráster incremental, en vivo.
@@ -9,15 +10,11 @@ import { Rng } from "../core/rng";
  * huella, RNG de las dinámicas) vive en un objeto `RasterStroke` que el editor
  * alimenta con cada tramo nuevo.
  *
- * Modelo de Photoshop para que el solape no "queme": el FLUJO se acumula estampa
- * a estampa en este buffer propio (una sola capa, `source-over`), y es el editor
- * quien lo vuelca sobre la capa a la OPACIDAD del trazo. Así, por mucho que las
- * huellas se pisen dentro de un mismo trazo, nunca superan esa opacidad.
- *
- * Dinámicas (como las pestañas de Photoshop): ángulo y redondez de la punta,
- * ángulo que sigue a la dirección del trazo, dispersión (varias huellas
- * desplazadas por paso) y "jitter" de tamaño/ángulo/redondez/flujo. Todas
- * deterministas a partir de `seed`.
+ * Interpolación por curva Bézier cuadrática de puntos medios (`mid0 → p1 → mid1`):
+ * - Propiedad de envolvente convexa: NUNCA produce sobreimpulsos, bultos ni
+ *   ondulaciones en picos cerrados (zig-zags rápidos) ni en diagonales con
+ *   espaciado desigual de muestras (a diferencia de Catmull-Rom uniforme).
+ * - Continua C¹ en todas las curvas suaves.
  */
 
 export interface RasterDab {
@@ -33,6 +30,10 @@ export interface RasterDab {
 export interface RasterStrokeOptions {
   /** Punta ya teñida al color del pincel (su alfa es la cobertura). */
   tintedTip: HTMLCanvasElement;
+  /** Pirámide mipmap opcional de la punta teñida (más nitidez y velocidad). */
+  tipPyramid?: TipPyramid;
+  /** Buffer externo reciclable del tamaño del lienzo (evita asignar canvas nuevos). */
+  reuseBuffer?: HTMLCanvasElement;
   /** Flujo por estampa (0..1). */
   flow: number;
   /** Separación entre estampas, fracción del diámetro (>0; 0.1 = 10%). */
@@ -65,6 +66,10 @@ export interface RasterStrokeOptions {
   seed: number;
 }
 
+/** Búfer temporal reutilizable para evaluar curvas Bézier sin asignaciones GC. */
+const SCRATCH_X = new Float64Array(64);
+const SCRATCH_Y = new Float64Array(64);
+
 export class RasterStroke {
   /** Buffer propio del trazo: el editor lo compone sobre la capa a `opacity`. */
   readonly buffer: HTMLCanvasElement;
@@ -73,21 +78,49 @@ export class RasterStroke {
   private rng: Rng;
   private spacing: number;
   private acc = 0;
-  private last: RasterDab | null = null;
 
-  // Caja (en px del buffer) de todo lo estampado: el editor recompone solo esta
-  // región cada fotograma en vez del lienzo entero.
+  // Estado de la curva Bézier cuadrática de puntos medios:
+  // `lastMid` es el punto final ya estampado; `ctrl` es el vértice de control pendiente.
+  private lastMid: RasterDab | null = null;
+  private ctrl: RasterDab | null = null;
+
+  // Caja acumulada de todo el trazo (en px del buffer).
   minX = Infinity;
   minY = Infinity;
   maxX = -Infinity;
   maxY = -Infinity;
 
+  // Caja sucia INCREMENTAL: solo lo estampado desde la última recomposición.
+  private incMinX = Infinity;
+  private incMinY = Infinity;
+  private incMaxX = -Infinity;
+  private incMaxY = -Infinity;
+
   constructor(width: number, height: number, opts: RasterStrokeOptions) {
-    const buf = document.createElement("canvas");
-    buf.width = Math.max(1, width);
-    buf.height = Math.max(1, height);
+    const w = Math.max(1, width);
+    const h = Math.max(1, height);
+    let buf: HTMLCanvasElement;
+    if (opts.reuseBuffer) {
+      buf = opts.reuseBuffer;
+      if (buf.width !== w || buf.height !== h) {
+        buf.width = w;
+        buf.height = h;
+      }
+    } else {
+      buf = document.createElement("canvas");
+      buf.width = w;
+      buf.height = h;
+    }
     const bg = buf.getContext("2d");
     if (!bg) throw new Error("Canvas 2D no disponible");
+    bg.setTransform(1, 0, 0, 1, 0, 0);
+    bg.globalAlpha = 1;
+    bg.globalCompositeOperation = "source-over";
+    bg.imageSmoothingEnabled = true;
+    bg.imageSmoothingQuality = "high";
+    if (opts.reuseBuffer) {
+      bg.clearRect(0, 0, w, h);
+    }
     this.buffer = buf;
     this.bg = bg;
     this.o = opts;
@@ -95,18 +128,42 @@ export class RasterStroke {
     this.spacing = Math.max(0.01, opts.spacing);
   }
 
-  /** ¿Se ha estampado algo? (La caja tiene área.) */
+  /** ¿Se ha estampado algo en este trazo? */
   get dirty(): boolean {
     return this.maxX > this.minX && this.maxY > this.minY;
+  }
+
+  /** ¿Hay estampas nuevas pendientes de componer sobre la capa? */
+  get hasPendingDirty(): boolean {
+    return this.incMaxX > this.incMinX && this.incMaxY > this.incMinY;
+  }
+
+  /** Devuelve y limpia la caja sucia incremental (con 2 px de margen antialias). */
+  consumeDirtyRect(): { x0: number; y0: number; x1: number; y1: number } | null {
+    if (!this.hasPendingDirty) return null;
+    const x0 = Math.max(0, Math.floor(this.incMinX) - 2);
+    const y0 = Math.max(0, Math.floor(this.incMinY) - 2);
+    const x1 = Math.min(this.buffer.width, Math.ceil(this.incMaxX) + 2);
+    const y1 = Math.min(this.buffer.height, Math.ceil(this.incMaxY) + 2);
+    this.incMinX = Infinity;
+    this.incMinY = Infinity;
+    this.incMaxX = -Infinity;
+    this.incMaxY = -Infinity;
+    if (x1 <= x0 || y1 <= y0) return null;
+    return { x0, y0, x1, y1 };
   }
 
   /** Estampa UNA huella base en (x,y) con radio r, orientada según `dir` (rumbo). */
   private stamp(x: number, y: number, r: number, dir: number, pressure = 1): void {
     if (r <= 0) return;
     const o = this.o;
+    const bg = this.bg;
     const count = Math.max(1, Math.round(o.scatterCount));
+    const pyr = o.tipPyramid;
+    const fallbackTip = o.tintedTip;
+    const press = clamp01(pressure);
+
     for (let i = 0; i < count; i++) {
-      // Dispersión: desplazamiento radial al azar hasta `scatter` diámetros.
       let px = x;
       let py = y;
       if (o.scatter > 0) {
@@ -123,8 +180,7 @@ export class RasterStroke {
         o.roundnessJitter > 0
           ? Math.max(0.05, o.roundness * (1 - this.rng.next() * o.roundnessJitter))
           : o.roundness;
-      // Transfer dinámico: flujo y opacidad modulados por presión + jitter, como Photoshop.
-      const press = clamp01(pressure);
+
       let flow = o.flow;
       if (o.pressureFlow > 0) flow *= 1 - o.pressureFlow * (1 - press);
       if (o.flowJitter > 0) flow *= 1 - this.rng.next() * o.flowJitter;
@@ -132,120 +188,176 @@ export class RasterStroke {
       if (o.pressureOpacity > 0) dabAlpha *= 1 - o.pressureOpacity * (1 - press);
       if (o.opacityJitter > 0) dabAlpha *= 1 - this.rng.next() * o.opacityJitter;
 
-      this.bg.save();
-      this.bg.globalAlpha = clamp01(dabAlpha);
-      this.bg.translate(px, py);
-      if (ang !== 0) this.bg.rotate(ang);
-      if (round < 1) this.bg.scale(1, Math.max(0.05, round));
-      this.bg.drawImage(o.tintedTip, -rr, -rr, rr * 2, rr * 2);
-      this.bg.restore();
+      const diam = rr * 2;
+      const tip = pyr ? pickTipMip(pyr, diam) : fallbackTip;
+      bg.globalAlpha = clamp01(dabAlpha);
 
-      // Caja: con dispersión y rotación, un disco de radio rr centrado en (px,py)
-      // acota el estampado (la rotación y el achatado no lo agrandan).
-      if (px - rr < this.minX) this.minX = px - rr;
-      if (py - rr < this.minY) this.minY = py - rr;
-      if (px + rr > this.maxX) this.maxX = px + rr;
-      if (py + rr > this.maxY) this.maxY = py + rr;
+      // Camino rápido: punta redonda sin rotación -> sin save/restore ni transformaciones.
+      if (ang === 0 && round >= 0.999) {
+        bg.drawImage(tip, px - rr, py - rr, diam, diam);
+      } else {
+        const c = Math.cos(ang);
+        const s = Math.sin(ang);
+        const sy = Math.max(0.05, round);
+        bg.setTransform(c, s, -s * sy, c * sy, px, py);
+        bg.drawImage(tip, -rr, -rr, diam, diam);
+        bg.setTransform(1, 0, 0, 1, 0, 0);
+      }
+
+      const bx0 = px - rr;
+      const by0 = py - rr;
+      const bx1 = px + rr;
+      const by1 = py + rr;
+      if (bx0 < this.minX) this.minX = bx0;
+      if (by0 < this.minY) this.minY = by0;
+      if (bx1 > this.maxX) this.maxX = bx1;
+      if (by1 > this.maxY) this.maxY = by1;
+      if (bx0 < this.incMinX) this.incMinX = bx0;
+      if (by0 < this.incMinY) this.incMinY = by0;
+      if (bx1 > this.incMaxX) this.incMaxX = bx1;
+      if (by1 > this.incMaxY) this.incMaxY = by1;
     }
   }
 
-  private prev: RasterDab | null = null;
-
-  /**
-   * Prolonga el trazo hasta `p`, estampando a lo largo del tramo desde la última
-   * huella. Usa Catmull-Rom con 3 anclas (prev→a→p→pNext) para que círculos
-   * rápidos no se vean como rectas: el digitalizador entrega puntos muy separados
-   * y unirlos en recta deja el "escalón" de tu captura. Mantiene el acumulador de
-   * spacing y el blending de presión/radio.
-   */
-  add(p: RasterDab): void {
-    const a = this.last;
-    if (!a) {
-      this.stamp(p.x, p.y, p.r, 0, p.p ?? 1);
-      this.last = p;
-      this.prev = null;
-      this.acc = 0;
-      return;
-    }
-    const p0 = this.prev ?? a;
-    const p1 = a;
-    const p2 = p;
-    // p3 se aproxima como extrapolación de p1→p2 (sin lookahead)
-    const p3: RasterDab = { x: p2.x + (p2.x - p1.x), y: p2.y + (p1.y - p2.y) * -1 + (p2.y - p1.y), r: p2.r, p: p2.p };
-    // Re-estima p3 correctamente
-    p3.x = p2.x + (p2.x - p1.x);
-    p3.y = p2.y + (p2.y - p1.y);
-    const segLenLinear = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    // Si el salto es muy corto, recta es suficiente (evita oscilación).
-    if (segLenLinear < 1.5) {
-      const dx = p2.x - p1.x, dy = p2.y - p1.y;
-      const dir = Math.atan2(dy, dx);
-      let traveled = 0;
-      for (;;) {
-        const t0 = traveled / Math.max(segLenLinear, 1e-6);
-        const r0 = p1.r + (p2.r - p1.r) * t0;
-        const step = Math.max(0.5, this.spacing * r0 * 2);
-        const need = step - this.acc;
-        if (traveled + need > segLenLinear) { this.acc += segLenLinear - traveled; break; }
-        traveled += need; this.acc = 0;
-        const t = traveled / Math.max(segLenLinear, 1e-6);
-        const press = (p1.p ?? 1) + ((p2.p ?? 1) - (p1.p ?? 1)) * t;
-        this.stamp(p1.x + dx * t, p1.y + dy * t, p1.r + (p2.r - p1.r) * t, dir, press);
+  /** Estampa a lo largo de un segmento lineal a → b. */
+  private stampLine(a: RasterDab, b: RasterDab): void {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < 1e-4) return;
+    const dir = Math.atan2(dy, dx);
+    const pa = a.p ?? 1;
+    const pb = b.p ?? 1;
+    let traveled = 0;
+    let count = 0;
+    for (;;) {
+      const t0 = traveled / segLen;
+      const r0 = a.r + (b.r - a.r) * t0;
+      const step = Math.max(0.5, this.spacing * r0 * 2);
+      const need = step - this.acc;
+      if (traveled + need > segLen) {
+        this.acc += segLen - traveled;
+        break;
       }
-      this.prev = p1; this.last = p2;
+      traveled += need;
+      this.acc = 0;
+      const t = traveled / segLen;
+      this.stamp(a.x + dx * t, a.y + dy * t, a.r + (b.r - a.r) * t, dir, pa + (pb - pa) * t);
+      count++;
+      if (count > 500) break;
+    }
+  }
+
+  /** Estampa a lo largo de una curva Bézier cuadrática (p0 → ctrl → p2), sin sobreimpulsos. */
+  private stampQuad(p0: RasterDab, ctrl: RasterDab, p2: RasterDab): void {
+    const chord = Math.hypot(p2.x - p0.x, p2.y - p0.y);
+    const polyLen = Math.hypot(ctrl.x - p0.x, ctrl.y - p0.y) + Math.hypot(p2.x - ctrl.x, p2.y - ctrl.y);
+    if (polyLen < 1.5 || polyLen - chord < 0.08) {
+      // Casi recto o muy corto: tramo recto exacto, sin subdivisiones innecesarias.
+      this.stampLine(p0, p2);
       return;
     }
-    // Spline: muestrea la curva con resolución ligada al radio para no facetear
-    const approxLen = Math.hypot(p2.x - p0.x, p2.y - p0.y) + Math.hypot(p3.x - p1.x, p3.y - p1.y);
-    const avgR = (p0.r + p1.r + p2.r + p3.r) * 0.25;
+
+    const avgR = (p0.r + ctrl.r + p2.r) / 3;
     const idealStep = Math.max(0.5, this.spacing * avgR * 2);
-    const steps = Math.max(6, Math.min(64, Math.ceil(approxLen / Math.max(idealStep, 1.5))));
+    const steps = Math.max(4, Math.min(64, Math.ceil(polyLen / Math.max(idealStep, 1.5))));
     let totalLen = 0;
-    const pts: { x: number; y: number }[] = [];
-    let px = p1.x, py = p1.y;
+    let px = p0.x;
+    let py = p0.y;
     for (let k = 1; k <= steps; k++) {
       const t = k / steps;
-      const t2 = t * t, t3 = t2 * t;
-      const h = (a: number, b: number, c: number, d: number) =>
-        0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
-      const x = h(p0.x, p1.x, p2.x, p3.x);
-      const y = h(p0.y, p1.y, p2.y, p3.y);
+      const it = 1 - t;
+      const x = it * it * p0.x + 2 * it * t * ctrl.x + t * t * p2.x;
+      const y = it * it * p0.y + 2 * it * t * ctrl.y + t * t * p2.y;
       totalLen += Math.hypot(x - px, y - py);
-      pts.push({ x, y });
-      px = x; py = y;
+      SCRATCH_X[k - 1] = x;
+      SCRATCH_Y[k - 1] = y;
+      px = x;
+      py = y;
     }
-    // Estampa a pasos regulares sobre la longitud de arco de la spline
+    if (totalLen < 1e-4) return;
+
+    const pa = p0.p ?? 1;
+    const pb = p2.p ?? 1;
+    const fallbackDir = Math.atan2(p2.y - p0.y, p2.x - p0.x);
     let dist = 0;
     let idx = 0;
     let curLen = 0;
-    px = p1.x; py = p1.y;
+    px = p0.x;
+    py = p0.y;
     let segStart = 0;
-    for (let k = 0; k < pts.length; k++) {
-      const q = pts[k];
-      const seg = Math.hypot(q.x - px, q.y - py);
+    for (let k = 0; k < steps; k++) {
+      const qx = SCRATCH_X[k];
+      const qy = SCRATCH_Y[k];
+      const seg = Math.hypot(qx - px, qy - py);
       curLen += seg;
       while (true) {
-        const rAtT = p1.r + (p2.r - p1.r) * (curLen / Math.max(totalLen, 1e-6));
+        const tCur = curLen / totalLen;
+        const rAtT = p0.r + (p2.r - p0.r) * tCur;
         const step = Math.max(0.5, this.spacing * rAtT * 2);
         const need = step - this.acc;
         if (dist + need > curLen) break;
-        dist += need; this.acc = 0;
+        dist += need;
+        this.acc = 0;
         const f = Math.max(0, Math.min(1, (dist - segStart) / Math.max(seg, 1e-6)));
-        const sx = px + (q.x - px) * f;
-        const sy = py + (q.y - py) * f;
-        const tAlong = dist / Math.max(totalLen, 1e-6);
-        const pr = (p1.p ?? 1) + ((p2.p ?? 1) - (p1.p ?? 1)) * tAlong;
-        const rr = p1.r + (p2.r - p1.r) * tAlong;
-        const dir = Math.atan2(q.y - py, q.x - px) || Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        const sx = px + (qx - px) * f;
+        const sy = py + (qy - py) * f;
+        const tAlong = dist / totalLen;
+        const pr = pa + (pb - pa) * tAlong;
+        const rr = p0.r + (p2.r - p0.r) * tAlong;
+        const dir = seg > 1e-4 ? Math.atan2(qy - py, qx - px) : fallbackDir;
         this.stamp(sx, sy, rr, dir, pr);
         idx++;
         if (idx > 500) break;
       }
       segStart = curLen;
-      px = q.x; py = q.y;
+      px = qx;
+      py = qy;
     }
     this.acc += totalLen - dist;
-    this.prev = p1;
-    this.last = p2;
+  }
+
+  /**
+   * Prolonga el trazo hasta `p` usando Bézier cuadrática de puntos medios
+   * (`lastMid → ctrl → mid(ctrl, p)`): suave en curvas y nítida sin bultos en picos.
+   */
+  add(p: RasterDab): void {
+    if (!this.lastMid) {
+      this.stamp(p.x, p.y, p.r, 0, p.p ?? 1);
+      this.lastMid = p;
+      this.ctrl = null;
+      this.acc = 0;
+      return;
+    }
+    if (!this.ctrl) {
+      const mid: RasterDab = {
+        x: (this.lastMid.x + p.x) * 0.5,
+        y: (this.lastMid.y + p.y) * 0.5,
+        r: (this.lastMid.r + p.r) * 0.5,
+        p: ((this.lastMid.p ?? 1) + (p.p ?? 1)) * 0.5,
+      };
+      this.stampLine(this.lastMid, mid);
+      this.lastMid = mid;
+      this.ctrl = p;
+      return;
+    }
+    const mid: RasterDab = {
+      x: (this.ctrl.x + p.x) * 0.5,
+      y: (this.ctrl.y + p.y) * 0.5,
+      r: (this.ctrl.r + p.r) * 0.5,
+      p: ((this.ctrl.p ?? 1) + (p.p ?? 1)) * 0.5,
+    };
+    this.stampQuad(this.lastMid, this.ctrl, mid);
+    this.lastMid = mid;
+    this.ctrl = p;
+  }
+
+  /** Cierra el último medio tramo hasta el punto final exacto al levantar el lápiz. */
+  finish(): void {
+    if (this.lastMid && this.ctrl) {
+      this.stampLine(this.lastMid, this.ctrl);
+      this.lastMid = this.ctrl;
+      this.ctrl = null;
+    }
   }
 }

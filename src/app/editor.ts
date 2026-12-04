@@ -35,7 +35,7 @@ import { rotationAround, reflectionAbout, multiply, invert, apply as applyMat, a
 import { polygonBounds } from "../stroke/outline";
 import { transformRect } from "../scene/document";
 import { unionRect, type Rect } from "../scene/types";
-import { makeRoundTip, tintTip } from "../brush/tip";
+import { makeRoundTip, tintTip, tintTipPyramid } from "../brush/tip";
 import { RasterStroke } from "../brush/stamper";
 import {
   brushToPreset,
@@ -297,6 +297,9 @@ export class Editor {
     rect: Rect;
     erase: boolean;
   } | null = null;
+  /** Búferes reciclables para evitar asignar dos canvas completos en cada pointerdown. */
+  private rasterBackupPool: HTMLCanvasElement | null = null;
+  private rasterStrokePool: HTMLCanvasElement | null = null;
   /** Biblioteca de pinceles ráster (fábrica + importados), y el preset activo. */
   private brushPresets: BrushPreset[] = defaultPresets();
   private activePresetId = this.brushPresets[0].id;
@@ -365,9 +368,11 @@ export class Editor {
     this.host = host;
     this.history = new History(this.doc);
 
-    this.inkLayer = new Layer("layer layer-ink");
-    this.wetLayer = new Layer("layer layer-wet");
-    this.overlayLayer = new Layer("layer layer-overlay");
+    // `desynchronized: true` evita la cola de doble/triple búfer del compositor
+    // del navegador, reduciendo 1–2 fotogramas (16–33 ms) de latencia visible.
+    this.inkLayer = new Layer("layer layer-ink", { desynchronized: true });
+    this.wetLayer = new Layer("layer layer-wet", { desynchronized: true });
+    this.overlayLayer = new Layer("layer layer-overlay", { desynchronized: true });
 
     // El campo WebGL rinde a un lienzo fuera de pantalla; el compositor de
     // materia lo vuelca por capa (con su opacidad/fusión) sobre su propio
@@ -1207,8 +1212,11 @@ export class Editor {
     const layer = this.doc.layerById(layerId);
     if (!layer || layer.kind !== "raster" || !layer.rasterRect) return null;
     const rect = layer.rasterRect;
-    const scale = clamp(this.dpr * this.camera.zoom, 0.5, 4);
-    const maxDim = 6000;
+    // Supermuestreo 2x en pantallas DPR 1 (y nativo hasta 2x en HiDPI) para
+    // definición tipo Photoshop en pinceles finos, acotado a 4096 px.
+    const minDense = Math.max(this.dpr, 2);
+    const scale = clamp(Math.max(this.dpr * this.camera.zoom, minDense), 1, 4);
+    const maxDim = 4096;
     let w = Math.max(1, Math.round(rect.w * scale));
     let h = Math.max(1, Math.round(rect.h * scale));
     const over = Math.max(w / maxDim, h / maxDim, 1);
@@ -1242,13 +1250,32 @@ export class Editor {
     if (!layer || !layer.rasterRect) return;
     const canvas = this.rasterCanvasFor(layer.id, true);
     if (!canvas) return;
-    const backup = document.createElement("canvas");
-    backup.width = canvas.width;
-    backup.height = canvas.height;
-    backup.getContext("2d")?.drawImage(canvas, 0, 0);
-    const tinted = tintTip(this.resolveTipMask(), this.color);
+    // Recicla el canvas de respaldo en vez de asignar uno nuevo en cada pointerdown.
+    let backup = this.rasterBackupPool;
+    if (!backup) {
+      backup = document.createElement("canvas");
+      this.rasterBackupPool = backup;
+    }
+    if (backup.width !== canvas.width || backup.height !== canvas.height) {
+      backup.width = canvas.width;
+      backup.height = canvas.height;
+    }
+    const bg = backup.getContext("2d");
+    if (bg) {
+      bg.setTransform(1, 0, 0, 1, 0, 0);
+      bg.globalAlpha = 1;
+      bg.globalCompositeOperation = "source-over";
+      bg.clearRect(0, 0, backup.width, backup.height);
+      bg.drawImage(canvas, 0, 0);
+    }
+    if (!this.rasterStrokePool) {
+      this.rasterStrokePool = document.createElement("canvas");
+    }
+    const tipPyramid = tintTipPyramid(this.resolveTipMask(), this.color);
     const stroke = new RasterStroke(canvas.width, canvas.height, {
-      tintedTip: tinted,
+      tintedTip: tipPyramid.full,
+      tipPyramid,
+      reuseBuffer: this.rasterStrokePool,
       flow: this.brush.rasterFlow,
       spacing: this.brush.rasterSpacing,
       angle: (this.brush.rasterAngle * Math.PI) / 180,
@@ -1287,7 +1314,8 @@ export class Editor {
     for (const p of points) {
       live.stroke.add({ x: (p.x - rect.x) * sx, y: (p.y - rect.y) * sy, r: Math.max(0.5, p.r * s), p: p.p });
     }
-    this.composeRasterLive();
+    // La recomposición incremental se difiere al fotograma rAF (una vez por frame
+    // en lugar de por cada evento pointermove), manteniendo el estampado al día.
     this.inkLayer.invalidate();
   }
 
@@ -1296,6 +1324,7 @@ export class Editor {
     const live = this.rasterLive;
     this.rasterLive = null;
     if (!live) return;
+    live.stroke.finish();
     this.composeRasterLive(live);
     this.inkLayer.invalidate();
     this.status("Pincel");
@@ -1315,20 +1344,18 @@ export class Editor {
   }
 
   /**
-   * Recompone, dentro de la caja de lo estampado, el lienzo de la capa como
-   * `backup + buffer·opacidad`. Solo esa región, no el lienzo entero: un trazo
-   * largo no obliga a repintar todo el bitmap en cada tramo.
+   * Recompone, solo dentro de la caja sucia INCREMENTAL recién estampada, el
+   * lienzo de la capa como `backup + buffer·opacidad`. Evita copiar todo el
+   * trazo acumulado en cada fotograma.
    */
   private composeRasterLive(live = this.rasterLive): void {
     if (!live) return;
     const st = live.stroke;
-    if (!st.dirty) return;
+    const dirty = st.consumeDirtyRect();
+    if (!dirty) return;
     const g = live.canvas.getContext("2d");
     if (!g) return;
-    const x0 = Math.max(0, Math.floor(st.minX));
-    const y0 = Math.max(0, Math.floor(st.minY));
-    const x1 = Math.min(live.canvas.width, Math.ceil(st.maxX));
-    const y1 = Math.min(live.canvas.height, Math.ceil(st.maxY));
+    const { x0, y0, x1, y1 } = dirty;
     const w = x1 - x0;
     const h = y1 - y0;
     if (w <= 0 || h <= 0) return;
@@ -2443,8 +2470,14 @@ export class Editor {
       : this.fieldRenderer.available
         ? "WebGL 2 activo sin EXT_disjoint_timer_query_webgl2"
         : "no disponible (sin contexto WebGL 2)";
+    const desync = Boolean(this.inkLayer.ctx.getContextAttributes?.().desynchronized);
+    const inputMode = this.pointer.usingRawUpdate
+      ? "pointerrawupdate"
+      : this.pointer.rawUpdateSupported
+        ? "pointerrawupdate (listo)"
+        : "pointermove";
     return {
-      inkEngine: "Canvas 2D (Compositor + InkRenderer)",
+      inkEngine: `Canvas 2D (${desync ? "desynchronized" : "sincronizado"} · ${inputMode})`,
       matterEngine,
       aquaEngine,
       webgpuStatus: "no disponible (motor WebGPU no implementado en este proyecto)",
@@ -3240,6 +3273,11 @@ export class Editor {
         aquaMoving = true;
       }
       if (aquaMoving) this.inkLayer.invalidate();
+    }
+
+    if (this.rasterLive?.stroke.hasPendingDirty) {
+      this.composeRasterLive();
+      this.inkLayer.invalidate();
     }
 
     if (this.inkLayer.dirty) {

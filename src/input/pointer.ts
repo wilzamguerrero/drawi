@@ -107,6 +107,13 @@ export class PointerInput {
   /** Presion cruda maxima observada: calibra lapices que no llegan a 1.0. */
   private pressureCeiling = 0.62;
   private sawRealPressure = false;
+  /** True cuando el navegador entrega eventos `pointerrawupdate` de baja latencia. */
+  private sawRawUpdate = false;
+  readonly rawUpdateSupported = typeof window !== "undefined" && "onpointerrawupdate" in window;
+
+  get usingRawUpdate(): boolean {
+    return this.sawRawUpdate;
+  }
 
   constructor(el: HTMLElement, handlers: PointerHandlers, config?: Partial<PointerConfig>) {
     this.el = el;
@@ -140,6 +147,9 @@ export class PointerInput {
 
   private attach(): void {
     this.listen(this.el, "pointerdown", (e) => this.onDown(e as PointerEvent));
+    if (this.rawUpdateSupported) {
+      this.listen(this.el, "pointerrawupdate", (e) => this.onRawUpdate(e as PointerEvent), { passive: false });
+    }
     this.listen(this.el, "pointermove", (e) => this.onMove(e as PointerEvent), { passive: false });
     this.listen(this.el, "pointerup", (e) => this.onUp(e as PointerEvent));
     this.listen(this.el, "pointercancel", (e) => this.onUp(e as PointerEvent, true));
@@ -266,6 +276,26 @@ export class PointerInput {
     this.handlers.onStart?.(this.sample(e), e);
   }
 
+  /**
+   * Canal de baja latencia (`pointerrawupdate`): entrega muestras del digitalizador
+   * al instante (120–240 Hz) sin esperar al VSync de `pointermove`.
+   */
+  private onRawUpdate(e: PointerEvent): void {
+    if (this.gesture || this.active === null || e.pointerId !== this.active) return;
+    this.sawRawUpdate = true;
+    if (e.pointerType === "pen") this.lastPenTime = performance.now();
+    const tracked = this.pointers.get(e.pointerId);
+    if (tracked) {
+      tracked.x = e.clientX;
+      tracked.y = e.clientY;
+    }
+
+    const coalesced = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+    const samples: InputSample[] =
+      coalesced.length > 0 ? coalesced.map((c) => this.sample(c)) : [this.sample(e)];
+    this.handlers.onMove?.(samples, [], e);
+  }
+
   private onMove(e: PointerEvent): void {
     if (e.pointerType === "pen") this.lastPenTime = performance.now();
     const tracked = this.pointers.get(e.pointerId);
@@ -285,6 +315,18 @@ export class PointerInput {
     }
     if (e.pointerId !== this.active) return;
     e.preventDefault();
+
+    // Si `pointerrawupdate` ya entregó las muestras reales al instante, aquí solo
+    // reenviamos predicción (si está activa) para no duplicar muestras reales.
+    if (this.sawRawUpdate) {
+      if (this.config.prediction && typeof e.getPredictedEvents === "function") {
+        const predicted = e.getPredictedEvents().map((c) => this.sample(c, true));
+        if (predicted.length > 0) {
+          this.handlers.onMove?.([this.sample(e)], predicted, e);
+        }
+      }
+      return;
+    }
 
     const coalesced = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
     const samples: InputSample[] =
