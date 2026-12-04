@@ -1,6 +1,6 @@
 import { Emitter } from "../core/emitter";
 import { clamp, clamp01 } from "../core/math";
-import { DEFAULT_PALETTES, rgbToHex, type Palette } from "../core/color";
+import { DEFAULT_PALETTES, hexToRgb, rgbToHex, type Palette } from "../core/color";
 import { globalRng, Rng, uid } from "../core/rng";
 import type { Vec2 } from "../core/vec2";
 import { PointerInput, type GestureState, type InputSample } from "../input/pointer";
@@ -430,7 +430,7 @@ export class Editor {
     this.pointer = new PointerInput(host, {
       onStart: (s, ev) => this.onStart(s, ev),
       onMove: (samples, predicted, ev) => this.onMove(samples, predicted, ev),
-      onPointerMoveFrame: (ev, s) => this.updateDelegatedInk(ev, s.pressure),
+      onPointerMoveFrame: (ev, s) => this.onPointerMoveFrame(ev, s),
       onEnd: (s) => this.onEnd(s),
       onCancel: () => this.onCancel(),
       onHover: (s) => this.onHover(s),
@@ -1185,6 +1185,11 @@ export class Editor {
   }
 
   // ------------------------------------------------------------- pincel ráster
+
+  /** ¿Hay un trazo o gesto activo con el puntero presionado en el lienzo? */
+  get isDrawing(): boolean {
+    return this.pointer.isActive;
+  }
 
   /** ¿El pincel está en modo ráster? (Canvas2D: siempre disponible.) */
   get rasterBrushActive(): boolean {
@@ -2552,6 +2557,7 @@ export class Editor {
     }
     if (patch.delegatedInk !== undefined) {
       this.delegatedInk.enabled = patch.delegatedInk;
+      this.syncInputTransport();
     }
   }
 
@@ -2567,6 +2573,18 @@ export class Editor {
     this.pointer.config.prediction = orig.prediction;
     this.customPredictionEnabled = orig.customPrediction;
     this.delegatedInk.enabled = orig.delegatedInk;
+    this.syncInputTransport();
+  }
+
+  /**
+   * Según el explainer W3C Ink API: cuando Delegated Ink está activo, se usa
+   * `pointermove` + `getCoalescedEvents()` (sin `pointerrawupdate` ni predicción)
+   * para que el evento enviado a `updateInkTrailStartPoint` coincida exactamente
+   * con el último punto pintado en el lienzo.
+   */
+  private syncInputTransport(): void {
+    const useDelegated = this.delegatedInk.available && this.delegatedInk.enabled;
+    this.pointer.preferRawUpdate = !useDelegated;
   }
 
   getStrokeEngineContext(): StrokeEngineContext {
@@ -2961,15 +2979,57 @@ export class Editor {
     return this.camera.worldToScreen(w);
   }
 
-  private updateDelegatedInk(ev: PointerEvent | undefined, pressure: number): void {
-    if (!ev || this.toolId !== "brush") return;
+  /**
+   * Flujo exacto del explainer W3C (`DelegatedInkTrailPresenter`):
+   * 1) Se pintan las muestras del evento hasta `ev` en el lienzo.
+   * 2) Se pasa ese mismo `ev` confiable + el color y diámetro EXACTOS del
+   *    último punto renderizado a `updateInkTrailStartPoint(ev, style)`.
+   */
+  private onPointerMoveFrame(ev: PointerEvent, s: InputSample): void {
+    this.syncInputTransport();
+    if (!this.delegatedInk.available || !this.delegatedInk.enabled) return;
+    if (this.toolId !== "brush") return;
     if (this.brush.mode === "erase" || this.brush.invertErase) return;
-    const p = pressure >= 0 ? Math.max(this.brush.minRatio, pressure) : 0.7;
-    const diamCss = Math.max(1.5, this.brush.size * p * this.camera.zoom);
-    this.delegatedInk.update(ev, this.color, diamCss);
+    // Asegura que la tinta hasta `ev` ya esté volcada en `inkLayer` antes de
+    // entregar el punto de partida al compositor del SO (evita huecos/titileo).
+    this.flushInkForDelegatedTrail();
+    const bt = this.tools.brush as BrushTool;
+    const tipR = bt.getCurrentTipRadiusWorld();
+    const p = s.pressure >= 0 ? Math.max(this.brush.minRatio, s.pressure) : 0.7;
+    const diamCss =
+      tipR !== null
+        ? Math.max(1, tipR * 2 * this.camera.zoom)
+        : Math.max(1, this.brush.size * p * this.camera.zoom);
+    const rgb = hexToRgb(this.color);
+    const colorCss = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${clamp01(this.brush.opacity).toFixed(3)})`;
+    this.delegatedInk.update(ev, colorCss, diamCss);
+  }
+
+  /** Vuelca de inmediato el trazo vivo en `inkLayer` para que coincida con `ev`. */
+  private flushInkForDelegatedTrail(): void {
+    if (this.toolId === "brush") {
+      (this.tools.brush as BrushTool).flushWet(this.ctx());
+    }
+    if (this.rasterLive?.stroke.hasPendingDirty) {
+      this.composeRasterLive();
+      this.inkLayer.invalidate();
+    }
+    if (this.inkLayer.dirty) {
+      this.compositor.composite(this.inkLayer, this.doc, this.camera, {
+        wet: this.wet,
+        activeLayerId: this.doc.activeLayerId,
+        maskMode: this.maskMode,
+        soloId: this.soloLayerId,
+        wetAsOverlay: this.wetIsOverlay,
+        aquaCanvas: (id) => this.aquaCanvasFor(id),
+        rasterCanvas: (id) => this.rasterCanvasFor(id, true),
+      });
+      this.inkLayer.dirty = false;
+    }
   }
 
   private onStart(s: InputSample, _ev?: PointerEvent): void {
+    this.syncInputTransport();
     const t0 = this.strokeDiag.enabled
       ? this.strokeDiag.onStrokeStart(s, this.camera.width, this.camera.height)
       : 0;
@@ -3411,6 +3471,10 @@ export class Editor {
         aquaMoving = true;
       }
       if (aquaMoving) this.inkLayer.invalidate();
+    }
+
+    if (this.toolId === "brush") {
+      (this.tools.brush as BrushTool).flushWet(this.ctx());
     }
 
     if (this.rasterLive?.stroke.hasPendingDirty) {

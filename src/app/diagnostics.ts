@@ -137,6 +137,7 @@ export class Diagnostics {
   private tab: DiagTab = "perf";
   private lastText = "";
   private controlsDirty = true;
+  private positioned = false;
   /** Aviso opcional para sincronizar botones de barra (ej. TopBar). */
   onVisibilityChange?: (visible: boolean) => void;
 
@@ -161,6 +162,74 @@ export class Diagnostics {
       btn("Cerrar", () => this.hide()),
     ]);
     this.el = el("div", { class: "diag-overlay" }, [bar, this.body]);
+    this.bindDrag(bar);
+  }
+
+  private bindDrag(handle: HTMLElement): void {
+    let dragging = false;
+    let pointerId = -1;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    handle.addEventListener("pointerdown", (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest("button, input, select")) return;
+      dragging = true;
+      pointerId = e.pointerId;
+      const rect = this.el.getBoundingClientRect();
+      offsetX = e.clientX - rect.left;
+      offsetY = e.clientY - rect.top;
+      this.el.style.left = `${rect.left}px`;
+      this.el.style.top = `${rect.top}px`;
+      this.el.style.bottom = "auto";
+      this.el.style.transform = "none";
+      this.positioned = true;
+      handle.classList.add("is-dragging");
+      try {
+        handle.setPointerCapture(pointerId);
+      } catch {
+        /* ignore */
+      }
+      e.preventDefault();
+    });
+
+    handle.addEventListener("pointermove", (e: PointerEvent) => {
+      if (!dragging || e.pointerId !== pointerId) return;
+      const w = this.el.offsetWidth || 480;
+      const h = this.el.offsetHeight || 360;
+      const maxX = Math.max(8, window.innerWidth - w - 8);
+      const maxY = Math.max(8, window.innerHeight - h - 8);
+      const nx = Math.max(8, Math.min(maxX, e.clientX - offsetX));
+      const ny = Math.max(8, Math.min(maxY, e.clientY - offsetY));
+      this.el.style.left = `${Math.round(nx)}px`;
+      this.el.style.top = `${Math.round(ny)}px`;
+    });
+
+    const endDrag = (e: PointerEvent): void => {
+      if (!dragging || e.pointerId !== pointerId) return;
+      dragging = false;
+      handle.classList.remove("is-dragging");
+      try {
+        handle.releasePointerCapture(pointerId);
+      } catch {
+        /* ignore */
+      }
+      pointerId = -1;
+    };
+    handle.addEventListener("pointerup", endDrag);
+    handle.addEventListener("pointercancel", endDrag);
+  }
+
+  private centerOnScreen(): void {
+    const w = this.el.offsetWidth || Math.min(520, window.innerWidth - 32);
+    const h = this.el.offsetHeight || Math.min(640, window.innerHeight - 32);
+    const left = Math.max(12, Math.round((window.innerWidth - w) / 2));
+    const top = Math.max(12, Math.round((window.innerHeight - h) / 2));
+    this.el.style.left = `${left}px`;
+    this.el.style.top = `${top}px`;
+    this.el.style.bottom = "auto";
+    this.el.style.transform = "none";
+    this.positioned = true;
   }
 
   toggle(): void {
@@ -200,6 +269,9 @@ export class Diagnostics {
       this.host.setStrokeDiagEnabled(true);
     }
     this.refresh();
+    if (!this.positioned) {
+      this.centerOnScreen();
+    }
     window.clearInterval(this.timer);
     // Baja frecuencia (300 ms ≈ 3.3 Hz) para no competir con el bucle de dibujo.
     this.timer = window.setInterval(() => this.refresh(), 300);

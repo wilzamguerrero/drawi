@@ -29,9 +29,10 @@ export function resampleStroke(points: readonly StrokePoint[]): StrokePoint[] {
 
     const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const r = Math.min(p1.r, p2.r);
-    // Mouse: segmentos 15-40px con r 2-4px → sin esta curva se ve la arista de tu marca roja.
-    const spacing = Math.max(0.55, r * 0.28);
-    const steps = Math.max(1, Math.min(64, Math.ceil(segLen / spacing)));
+    // Solo subdivide saltos reales (mouse o trazos rápidos); a 120–240 Hz los
+    // puntos ya vienen cerca y subdividir cada 0.5 px multiplicaba los vértices 4x.
+    const spacing = Math.max(1.6, r * 0.45);
+    const steps = segLen <= spacing * 1.25 ? 1 : Math.max(1, Math.min(48, Math.ceil(segLen / spacing)));
     if (steps <= 1) {
       out.push(p2);
       continue;
@@ -187,20 +188,28 @@ export function strokeOutline(points: readonly StrokePoint[], options?: Partial<
     const aIn = Math.atan2(dIn.x, -dIn.y); // angulo de la normal izquierda
     const aOut = Math.atan2(dOut.x, -dOut.y);
     const turn = dIn.x * dOut.y - dIn.y * dOut.x;
+    const straight = Math.abs(turn) < 0.08 && i > 0 && i < n - 1;
 
-    left.push({ x: p.x + Math.cos(aIn) * p.r, y: p.y + Math.sin(aIn) * p.r });
-    if (!opts.splat && turn < 0 && i > 0 && i < n - 1) {
-      arcPoints(left, p.x, p.y, p.r, aIn, aOut, q);
-    }
-    left.push({ x: p.x + Math.cos(aOut) * p.r, y: p.y + Math.sin(aOut) * p.r });
+    if (straight) {
+      // Tramo casi recto: un solo vértice por lado (reduce ~50% de vértices en trazos largos).
+      left.push({ x: p.x + Math.cos(aOut) * p.r, y: p.y + Math.sin(aOut) * p.r });
+      const bOut = aOut + Math.PI;
+      right.push({ x: p.x + Math.cos(bOut) * p.r, y: p.y + Math.sin(bOut) * p.r });
+    } else {
+      left.push({ x: p.x + Math.cos(aIn) * p.r, y: p.y + Math.sin(aIn) * p.r });
+      if (!opts.splat && turn < -0.08 && i > 0 && i < n - 1) {
+        arcPoints(left, p.x, p.y, p.r, aIn, aOut, q);
+      }
+      left.push({ x: p.x + Math.cos(aOut) * p.r, y: p.y + Math.sin(aOut) * p.r });
 
-    const bIn = aIn + Math.PI;
-    const bOut = aOut + Math.PI;
-    right.push({ x: p.x + Math.cos(bIn) * p.r, y: p.y + Math.sin(bIn) * p.r });
-    if (!opts.splat && turn > 0 && i > 0 && i < n - 1) {
-      arcPoints(right, p.x, p.y, p.r, bIn, bOut, q);
+      const bIn = aIn + Math.PI;
+      const bOut = aOut + Math.PI;
+      right.push({ x: p.x + Math.cos(bIn) * p.r, y: p.y + Math.sin(bIn) * p.r });
+      if (!opts.splat && turn > 0.08 && i > 0 && i < n - 1) {
+        arcPoints(right, p.x, p.y, p.r, bIn, bOut, q);
+      }
+      right.push({ x: p.x + Math.cos(bOut) * p.r, y: p.y + Math.sin(bOut) * p.r });
     }
-    right.push({ x: p.x + Math.cos(bOut) * p.r, y: p.y + Math.sin(bOut) * p.r });
   }
 
   const poly: Polygon = left;

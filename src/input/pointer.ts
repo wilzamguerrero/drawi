@@ -111,10 +111,17 @@ export class PointerInput {
   private sawRealPressure = false;
   /** True cuando el navegador entrega eventos `pointerrawupdate` de baja latencia. */
   private sawRawUpdate = false;
+  /** Cuando Delegated Ink (OS) está activo, la especificación exige usar `pointermove` + coalesced, no `pointerrawupdate`. */
+  preferRawUpdate = true;
   readonly rawUpdateSupported = typeof window !== "undefined" && "onpointerrawupdate" in window;
 
   get usingRawUpdate(): boolean {
-    return this.sawRawUpdate;
+    return this.preferRawUpdate && this.sawRawUpdate;
+  }
+
+  /** True mientras hay un trazo/puntero activo presionado sobre el lienzo. */
+  get isActive(): boolean {
+    return this.active !== null;
   }
 
   constructor(el: HTMLElement, handlers: PointerHandlers, config?: Partial<PointerConfig>) {
@@ -283,6 +290,7 @@ export class PointerInput {
    * al instante (120–240 Hz) sin esperar al VSync de `pointermove`.
    */
   private onRawUpdate(e: PointerEvent): void {
+    if (!this.preferRawUpdate) return;
     if (this.gesture || this.active === null || e.pointerId !== this.active) return;
     this.sawRawUpdate = true;
     if (e.pointerType === "pen") this.lastPenTime = performance.now();
@@ -319,12 +327,11 @@ export class PointerInput {
     e.preventDefault();
 
     const frameSample = this.sample(e);
-    this.handlers.onPointerMoveFrame?.(e, frameSample);
 
-    // Si `pointerrawupdate` ya entregó las muestras reales al instante, NO volver
-    // a inyectar `frameSample` en `onMove`: `frameSample` suele ser anterior al
-    // último `pointerrawupdate` y hacía que la punta saltara hacia atrás y adelante.
-    if (this.sawRawUpdate) {
+    // Si `pointerrawupdate` está activo (modo sin Delegated Ink), no reinyectar
+    // `frameSample` en `onMove` para evitar saltos hacia atrás.
+    if (this.preferRawUpdate && this.sawRawUpdate) {
+      this.handlers.onPointerMoveFrame?.(e, frameSample);
       return;
     }
 
@@ -338,6 +345,9 @@ export class PointerInput {
     }
 
     this.handlers.onMove?.(samples, predicted, e);
+    // Después de procesar `samples` hasta `e`, notifica al DelegatedInkTrailPresenter
+    // (orden exacto del explainer W3C: primero render hasta `e`, luego `updateInkTrailStartPoint(e)`).
+    this.handlers.onPointerMoveFrame?.(e, frameSample);
   }
 
   private onUp(e: PointerEvent, cancel = false): void {

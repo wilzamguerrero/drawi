@@ -7,8 +7,9 @@
 .diag-overlay {
   display: none;
   position: fixed;
-  left: 16px;
-  bottom: 16px;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
   z-index: 2147483000;
   width: min(520px, calc(100vw - 32px));
   max-height: min(82vh, 760px);
@@ -35,6 +36,13 @@
   padding: 8px 10px;
   border-bottom: 1px solid #23232a;
   background: #161619;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.diag-bar.is-dragging {
+  cursor: grabbing;
 }
 
 .diag-bar strong {

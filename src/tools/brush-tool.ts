@@ -62,6 +62,18 @@ export class BrushTool implements Tool {
   private rasterSent = 0;
   /** Borrado ráster en curso (modo Borrador con capa de píxeles de destino). */
   private rasterErasing = false;
+  /** Hay cambios del trazo húmedo vectorial pendientes de construir en el próximo rAF. */
+  private wetDirty = false;
+
+  /**
+   * Construye el contorno húmedo vectorial UNA sola vez por fotograma rAF
+   * (en vez de reconstruirlo 240 veces por segundo en cada `pointerrawupdate`).
+   */
+  flushWet(ctx: ToolContext): void {
+    if (!this.wetDirty || !this.active || this.raster) return;
+    this.wetDirty = false;
+    this.paintWet(ctx);
+  }
 
   /**
    * Última punta procesada del trazo (en coordenadas de mundo), para medir el
@@ -74,6 +86,15 @@ export class BrushTool implements Tool {
     if (pts.length === 0) return null;
     const last = pts[pts.length - 1];
     return { x: last.x, y: last.y };
+  }
+
+  /** Radio exacto (en mundo) de la última muestra renderizada, para alinear Delegated Ink. */
+  getCurrentTipRadiusWorld(): number | null {
+    const b = this.builder;
+    if (!b) return null;
+    const pts = this.raster ? b.points : b.preview;
+    if (pts.length === 0) return null;
+    return pts[pts.length - 1].r;
   }
 
   private isTargetLocked(ctx: ToolContext): boolean {
@@ -178,12 +199,16 @@ export class BrushTool implements Tool {
     if (predicted.length > 0) {
       b.setPredicted(predicted.map((s) => this.worldSample(ctx, s)));
     }
-    if (added || predicted.length > 0) this.paintWet(ctx);
+    if (added || predicted.length > 0) {
+      this.wetDirty = true;
+      ctx.invalidateInk();
+    }
   }
 
   onUp(ctx: ToolContext, s: InputSample): void {
     if (!this.active) return;
     this.active = false;
+    this.wetDirty = false;
 
     if (ctx.brush.mode === "erase") {
       if (this.rasterErasing) this.endRasterErase(ctx, s);
@@ -282,6 +307,7 @@ export class BrushTool implements Tool {
 
   onCancel(ctx: ToolContext): void {
     this.active = false;
+    this.wetDirty = false;
     this.builder = null;
     this.shape = null;
     this.invert = false;
@@ -346,7 +372,10 @@ export class BrushTool implements Tool {
     b.setZoom(ctx.camera.zoom);
     const added = b.push(samples.map((s) => this.worldSample(ctx, s)));
     if (predicted.length > 0) b.setPredicted(predicted.map((s) => this.worldSample(ctx, s)));
-    if (added || predicted.length > 0) this.paintWet(ctx);
+    if (added || predicted.length > 0) {
+      this.wetDirty = true;
+      ctx.invalidateInk();
+    }
   }
 
   private endErase(ctx: ToolContext, s: InputSample): void {
@@ -682,9 +711,10 @@ export class BrushTool implements Tool {
     }
 
     // El borrador de pincel (o cualquier modo invertido con Alt) usa contorno
-    // suave, nunca splat.
+    // suave, nunca splat. En vista previa en vivo usa arcQuality=2 para que los
+    // trazos muy largos no frenen el hilo principal; al soltar usa calidad plena.
     const splat = st.mode === "erase" || this.invert ? false : st.splat;
-    const poly = strokeOutline(points, { splat, caps: true });
+    const poly = strokeOutline(points, { splat, caps: true, arcQuality: _preview ? 2 : 4 });
     if (poly.length < 3) return null;
     return this.pack(ctx, [poly]);
   }

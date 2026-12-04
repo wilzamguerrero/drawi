@@ -24,7 +24,7 @@ interface NavigatorInkLike {
 
 export class DelegatedInkController {
   readonly supported: boolean;
-  /** Activo por defecto en navegadores con Ink API (DirectComposition en Windows); alternable en diagnóstico. */
+  /** Activo por defecto en Chrome/Edge (Windows DirectComposition) siguiendo el flujo exacto del explainer W3C. */
   enabled = true;
   private presenter: InkPresenterLike | null = null;
   private initFailed = false;

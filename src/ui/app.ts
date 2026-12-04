@@ -179,6 +179,12 @@ export class App {
     // ------- invocaciones del hotbox
     this.stage.addEventListener("contextmenu", (e) => {
       e.preventDefault();
+      // Bloquea el "mantener presionado = clic derecho" de Windows Ink/táctil y
+      // cualquier contextmenu que dispare mientras el lápiz está trazando.
+      if (this.editor.isDrawing) return;
+      const pe = e as MouseEvent & { pointerType?: string };
+      if (pe.pointerType === "touch") return;
+      if (pe.pointerType === "pen" && pe.button !== 2) return;
       this.hotbox.show(e.clientX, e.clientY);
     });
     this.pointerHandler = (e: PointerEvent) => {
