@@ -558,6 +558,7 @@ export class Editor {
         selectObject: (id) => this.selectObject3D(id),
         setGizmoMode: (m) => this.setScene3D({ gizmo: m }),
         setDrawPlane: (p) => this.setScene3D({ drawPlane: p }),
+        setPlacementMode: (mode) => this.setSpacePlacement({ mode }),
         setGridEnabled: (on) => this.setScene3D({ grid: { ...this.scene3dSettings.grid, enabled: on } }),
         setSnapSource: (src) => this.setSpaceSnap({ source: src }),
         setOrigin: (patch) => this.setSpaceOrigin(patch),

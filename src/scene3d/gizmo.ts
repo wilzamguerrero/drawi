@@ -41,20 +41,21 @@ export const GIZMO_MODE_LABELS: Record<GizmoMode, string> = {
 
 export const GIZMO_MODE_ORDER: GizmoMode[] = ["move", "rotate", "scale"];
 
-/** Un eje del gizmo. `screen` es el aro de rotacion que mira a la camara. */
-export type GizmoAxis = "x" | "y" | "z";
+/** Un eje del gizmo. `all` es el cubo central de escala proporcional uniforme (XYZ). */
+export type GizmoAxis = "x" | "y" | "z" | "all";
 
-export const AXIS_VECTORS: Record<GizmoAxis, V3> = {
+export const AXIS_VECTORS: Record<"x" | "y" | "z", V3> = {
   x: { x: 1, y: 0, z: 0 },
   y: { x: 0, y: 1, z: 0 },
   z: { x: 0, y: 0, z: 1 },
 };
 
 export const AXIS_COLORS: Record<GizmoAxis, number> = {
-  // Las de Blender: X rojo, Y verde, Z azul.
+  // Las de Blender: X rojo, Y verde, Z azul, y centro blanco para escala uniforme.
   x: 0xd6454f,
   y: 0x5fae5f,
   z: 0x4f8fd0,
+  all: 0xf2f4f8,
 };
 
 /** Rayo del mundo: origen y direccion unitaria. */
@@ -140,7 +141,7 @@ export const pickAxis = (
   if (mode === "rotate") {
     let best: GizmoAxis | null = null;
     let bestErr = tol;
-    for (const axis of ["x", "y", "z"] as GizmoAxis[]) {
+    for (const axis of ["x", "y", "z"] as const) {
       const hit = rayPlane(ray, center, AXIS_VECTORS[axis]);
       if (!hit) continue;
       // El aro tiene radio `size`: lo que importa es cuanto se desvia el corte de
@@ -154,11 +155,25 @@ export const pickAxis = (
     return best;
   }
 
+  // Escala proporcional: cubo blanco en el centro del gizmo (prioridad si el rayo pasa por el centro).
+  if (mode === "scale") {
+    const oc = sub3(center, ray.origin, v3());
+    const proj = dot3(oc, ray.dir);
+    if (proj > 0) {
+      const nearest = v3(
+        ray.origin.x + ray.dir.x * proj,
+        ray.origin.y + ray.dir.y * proj,
+        ray.origin.z + ray.dir.z * proj,
+      );
+      if (len3(sub3(nearest, center, v3())) <= size * 0.24) return "all";
+    }
+  }
+
   // Mover y escalar: el eje mas cercano al rayo cuyo punto de contacto cae dentro
   // del brazo del gizmo (entre el centro y `size`, con algo de margen).
   let best: GizmoAxis | null = null;
   let bestDist = tol;
-  for (const axis of ["x", "y", "z"] as GizmoAxis[]) {
+  for (const axis of ["x", "y", "z"] as const) {
     const { s, dist } = closestOnAxis(ray, center, AXIS_VECTORS[axis]);
     if (s < -tol || s > size + tol) continue;
     if (dist < bestDist) {
@@ -181,6 +196,11 @@ export interface GizmoGrab {
   s0: number;
   /** Angulo inicial sobre el plano del eje (rotar). */
   angle0: number;
+  /** Referencia para escala uniforme desde el centro ("all"). */
+  uniformPlaneN?: V3;
+  uniformHit0?: V3;
+  uniformAxis?: V3;
+  uniformScaleRef?: number;
 }
 
 /** Comienza un arrastre: fotografia el punto de partida sobre el eje. */
@@ -191,7 +211,6 @@ export const beginGizmo = (
   ray: Ray,
 ): GizmoGrab => {
   const center = { ...transform.position };
-  const dir = AXIS_VECTORS[axis];
   const grab: GizmoGrab = {
     mode,
     axis,
@@ -204,6 +223,25 @@ export const beginGizmo = (
     s0: 0,
     angle0: 0,
   };
+  if (axis === "all") {
+    // Plano perpendicular a la vista en el centro del objeto: arrastrar arriba/derecha agranda.
+    const n = v3(-ray.dir.x, -ray.dir.y, -ray.dir.z);
+    normalize3(n, n);
+    const hit0 = rayPlane(ray, center, n) ?? { ...center };
+    const right = cross3(ray.dir, v3(0, 1, 0), v3());
+    if (len3(right) < 1e-4) set3(right, 1, 0, 0);
+    else normalize3(right, right);
+    const up = cross3(right, ray.dir, v3());
+    normalize3(up, up);
+    const diag = v3(right.x + up.x, right.y + up.y, right.z + up.z);
+    normalize3(diag, diag);
+    grab.uniformPlaneN = n;
+    grab.uniformHit0 = hit0;
+    grab.uniformAxis = diag;
+    grab.uniformScaleRef = Math.max(20, len3(sub3(center, ray.origin, v3())) * 0.22);
+    return grab;
+  }
+  const dir = AXIS_VECTORS[axis];
   if (mode === "rotate") {
     grab.angle0 = angleOnPlane(ray, center, dir) ?? 0;
   } else {
@@ -248,6 +286,28 @@ export const dragGizmo = (grab: GizmoGrab, ray: Ray): Transform3D => {
     rotation: { ...grab.start.rotation },
     scale: { ...grab.start.scale },
   };
+
+  if (grab.mode === "scale" && grab.axis === "all") {
+    const n = grab.uniformPlaneN;
+    const hit0 = grab.uniformHit0;
+    const axis = grab.uniformAxis;
+    if (n && hit0 && axis) {
+      const hit = rayPlane(ray, grab.center, n);
+      if (hit) {
+        const d = dot3(sub3(hit, hit0, v3()), axis);
+        const ref = grab.uniformScaleRef ?? 60;
+        const factor = Math.max(0.02, Math.min(25, Math.exp(d / ref)));
+        out.scale = {
+          x: grab.start.scale.x * factor,
+          y: grab.start.scale.y * factor,
+          z: grab.start.scale.z * factor,
+        };
+      }
+    }
+    return out;
+  }
+
+  if (grab.axis === "all") return out;
   const dir = AXIS_VECTORS[grab.axis];
 
   if (grab.mode === "move") {

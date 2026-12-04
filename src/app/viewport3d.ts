@@ -47,6 +47,7 @@ import {
 } from "../scene3d/controls3d";
 import {
   DEFAULT_CAMERA_3D,
+  forwardOf,
   projectPoint,
   rightOf,
   upOf,
@@ -431,6 +432,8 @@ export interface Viewport3DHost {
   setGizmoMode(mode: GizmoMode): void;
   /** Cambia el plano de dibujo 3D desde la barra flotante de profundidad. */
   setDrawPlane?(plane: import("../scene3d/drawplane").DrawPlaneKind): void;
+  /** Cambia el modo de colocación 3D (p. ej. "surface" para dibujar sobre objetos). */
+  setPlacementMode?(mode: import("../scene3d/placement").StrokePlacement): void;
   /** Muestra u oculta la rejilla del suelo desde la barra flotante 3D. */
   setGridEnabled?(on: boolean): void;
   /** Activa o desactiva el imán a la rejilla desde la barra flotante 3D. */
@@ -555,6 +558,7 @@ export class Viewport3D {
   /** Barra flotante compacta e iconográfica de plano de dibujo, Origen 3D y rejilla. */
   private readonly planeBar: HTMLElement;
   private planeBtns = new Map<import("../scene3d/drawplane").DrawPlaneKind, HTMLButtonElement>();
+  private surfaceBtn!: HTMLButtonElement;
   private axisGroup!: HTMLElement;
   private axisBtns = new Map<import("../scene3d/tools3d").OriginPlaneAxis, HTMLButtonElement>();
   private depthValEl!: HTMLButtonElement;
@@ -564,6 +568,11 @@ export class Viewport3D {
   private snapGridBtn!: HTMLButtonElement;
   private gridVisBtn!: HTMLButtonElement;
   private lastHoverClient: { x: number; y: number } | null = null;
+  /** Última normal de superficie impactada en modo "surface" (para orientar la cinta del trazo). */
+  private lastSurfaceNormal: V3 | null = null;
+  /** Teclas/botones activos de navegación de cámara 3D (WASD + Q/E). */
+  private navKeys = new Set<string>();
+  private lastNavTime = 0;
 
   constructor(host: HTMLElement, api: Viewport3DHost) {
     this.api = api;
@@ -689,9 +698,9 @@ export class Viewport3D {
     for (const p of planes) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "v3d-pbtn v3d-pchip";
-      b.innerHTML = `${icon(p.ico)}<span>${p.label}</span>`;
-      b.title = p.title;
+      b.className = "v3d-pbtn v3d-pico";
+      b.innerHTML = icon(p.ico);
+      b.title = `${p.label} — ${p.title}`;
       b.addEventListener("pointerdown", (e) => {
         stop(e);
         if (p.id === "origin" && !this.api.settings().origin.enabled) {
@@ -704,6 +713,9 @@ export class Viewport3D {
             },
           });
         }
+        if (this.api.settings().placement.mode === "surface") {
+          this.api.setPlacementMode?.("plane");
+        }
         this.api.setDrawPlane?.(p.id);
         this.dirty = true;
         this.syncPlaneBar();
@@ -711,6 +723,22 @@ export class Viewport3D {
       this.planeBtns.set(p.id, b);
       bar.appendChild(b);
     }
+
+    // Dibujar pegado sobre la superficie de cualquier objeto 3D
+    this.surfaceBtn = document.createElement("button");
+    this.surfaceBtn.type = "button";
+    this.surfaceBtn.className = "v3d-pbtn v3d-pico";
+    this.surfaceBtn.innerHTML = icon("cube");
+    this.surfaceBtn.title = "Superficie — dibujar trazos pegados sobre objetos 3D";
+    this.surfaceBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      const on = this.api.settings().placement.mode === "surface";
+      this.api.setPlacementMode?.(on ? "plane" : "surface");
+      this.api.status(on ? "Colocación: En el plano" : "Superficie 3D: dibuja directo sobre los objetos");
+      this.dirty = true;
+      this.syncPlaneBar();
+    });
+    bar.appendChild(this.surfaceBtn);
 
     // Selector de plano local del Origen (XY / XZ / ZY)
     this.axisGroup = document.createElement("div");
@@ -904,6 +932,45 @@ export class Viewport3D {
     });
 
     bar.append(this.snapGridBtn, this.gridVisBtn);
+
+    const sep4 = document.createElement("span");
+    sep4.className = "v3d-psep";
+    bar.appendChild(sep4);
+
+    // Mini pad táctil de navegación de cámara (WASD + Q/E) para usar sin teclado
+    const navWrap = document.createElement("div");
+    navWrap.className = "v3d-nav-pad";
+    const navDefs: Array<{ code: string; glyph: string; title: string }> = [
+      { code: "KeyA", glyph: "◀", title: "Cámara izquierda (A)" },
+      { code: "KeyW", glyph: "▲", title: "Cámara adelante (W)" },
+      { code: "KeyS", glyph: "▼", title: "Cámara atrás (S)" },
+      { code: "KeyD", glyph: "▶", title: "Cámara derecha (D)" },
+      { code: "KeyE", glyph: "⤒", title: "Subir cámara (E)" },
+      { code: "KeyQ", glyph: "⤓", title: "Bajar cámara (Q)" },
+    ];
+    for (const nd of navDefs) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "v3d-pbtn v3d-pnav";
+      b.textContent = nd.glyph;
+      b.title = nd.title;
+      const startHold = (e: PointerEvent): void => {
+        stop(e);
+        this.navKeys.add(nd.code);
+        this.lastNavTime = performance.now();
+        b.classList.add("is-active");
+      };
+      const endHold = (): void => {
+        this.navKeys.delete(nd.code);
+        b.classList.remove("is-active");
+      };
+      b.addEventListener("pointerdown", startHold);
+      b.addEventListener("pointerup", endHold);
+      b.addEventListener("pointerleave", endHold);
+      b.addEventListener("pointercancel", endHold);
+      navWrap.appendChild(b);
+    }
+    bar.appendChild(navWrap);
     return bar;
   }
 
@@ -915,9 +982,11 @@ export class Viewport3D {
     }
     this.planeBar.style.display = "flex";
     const s = this.api.settings();
+    const isSurface = s.placement.mode === "surface";
     for (const [id, btn] of this.planeBtns) {
-      btn.classList.toggle("is-active", s.drawPlane === id);
+      btn.classList.toggle("is-active", !isSurface && s.drawPlane === id);
     }
+    this.surfaceBtn.classList.toggle("is-active", isSurface);
     const showOriginControls = s.origin.enabled || s.drawPlane === "origin";
     this.axisGroup.style.display = showOriginControls ? "inline-flex" : "none";
     for (const [ax, btn] of this.axisBtns) {
@@ -930,6 +999,39 @@ export class Viewport3D {
     this.editOriginBtn.classList.toggle("is-active", s.origin.enabled && s.origin.editing);
     this.snapGridBtn.classList.toggle("is-active", s.snap.source === "grid");
     this.gridVisBtn.classList.toggle("is-active", s.grid.enabled);
+  }
+
+  /** Avanza la cámara 3D de forma continua mientras se mantienen teclas WASD/QE o los botones. */
+  private stepCameraNav(): void {
+    if (!this.live || this.navKeys.size === 0) {
+      this.lastNavTime = 0;
+      return;
+    }
+    const now = performance.now();
+    const dt = this.lastNavTime > 0 ? Math.min(0.05, (now - this.lastNavTime) / 1000) : 1 / 60;
+    this.lastNavTime = now;
+
+    const speed = Math.max(80, this.camera.distance * 0.95) * dt;
+    const f = forwardOf(this.camera, v3());
+    const fl = Math.hypot(f.x, f.z);
+    const fx = fl > 1e-4 ? f.x / fl : 0;
+    const fz = fl > 1e-4 ? f.z / fl : -1;
+    const r = rightOf(this.camera, v3());
+
+    let dx = 0, dy = 0, dz = 0;
+    if (this.navKeys.has("KeyW")) { dx += fx * speed; dz += fz * speed; }
+    if (this.navKeys.has("KeyS")) { dx -= fx * speed; dz -= fz * speed; }
+    if (this.navKeys.has("KeyD")) { dx += r.x * speed; dz += r.z * speed; }
+    if (this.navKeys.has("KeyA")) { dx -= r.x * speed; dz -= r.z * speed; }
+    if (this.navKeys.has("KeyE")) { dy += speed; }
+    if (this.navKeys.has("KeyQ")) { dy -= speed; }
+
+    if (dx !== 0 || dy !== 0 || dz !== 0) {
+      this.camera.px += dx;
+      this.camera.py += dy;
+      this.camera.pz += dz;
+      this.dirty = true;
+    }
   }
 
   private hideDepthGuide(): void {
@@ -1190,6 +1292,7 @@ export class Viewport3D {
       // Al soltar el espacio, la barra del gizmo y la de plano no se quedan sobre el 2D.
       this.gizmoBar.style.display = "none";
       this.planeBar.style.display = "none";
+      this.navKeys.clear();
       this.hideDepthGuide();
     }
   }
@@ -1279,6 +1382,7 @@ export class Viewport3D {
 
   /** Encaja la vista en todo lo dibujado. */
   frameAll(): void {
+    this.stepCameraNav();
     this.syncScene();
     const paint = this.paintMap();
     const paintOf = (id: string): LayerPaint => paint.get(id) ?? HIDDEN_PAINT;
@@ -1343,6 +1447,7 @@ export class Viewport3D {
     // la mayor parte del tiempo mientras se dibuja en el lienzo- no hay motivo
     // para rehacer el mapa de capas ni para volver a sincronizar los lotes en
     // cada fotograma.
+    this.stepCameraNav();
     this.syncScene();
     const tracing = this.gesture?.kind === "stroke";
     const contouring = this.gesture?.kind === "fill" || this.gesture?.kind === "pull";
@@ -1584,8 +1689,19 @@ export class Viewport3D {
     // El espacio se escucha en la ventana pero solo se atiende en modo 3D; el
     // editor 2D tambien lo mira, asi que se corta la propagacion solo mientras
     // el visor esta activo.
+    const NAV_CODES = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
     const keyDown = (e: KeyboardEvent): void => {
       if (!this.live) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && NAV_CODES.has(e.code)) {
+        this.navKeys.add(e.code);
+        if (this.lastNavTime === 0) this.lastNavTime = performance.now();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (e.code === "Space") {
         this.space = true;
         e.stopPropagation();
@@ -1598,16 +1714,7 @@ export class Viewport3D {
       } else if (e.code === "KeyF") {
         this.frameAll();
       } else if (this.api.settings().tool === "object" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        // W / E / R: mover, rotar, escalar. La fila de teclas estandar en 3D -la
-        // misma que Blender, Unity o Maya-. Solo con la herramienta de objetos,
-        // para no robarle la W a nada del lienzo.
-        if (e.code === "KeyW") {
-          this.api.setGizmoMode("move");
-          e.stopPropagation();
-        } else if (e.code === "KeyE") {
-          this.api.setGizmoMode("rotate");
-          e.stopPropagation();
-        } else if (e.code === "KeyR") {
+        if (e.code === "KeyR") {
           this.api.setGizmoMode("scale");
           e.stopPropagation();
         } else if ((e.code === "Delete" || e.code === "Backspace") && this.api.selectedObject()) {
@@ -1617,6 +1724,10 @@ export class Viewport3D {
       }
     };
     const keyUp = (e: KeyboardEvent): void => {
+      if (NAV_CODES.has(e.code)) {
+        this.navKeys.delete(e.code);
+        return;
+      }
       if (e.code === "Space") {
         this.space = false;
         if (this.live) {
@@ -3221,6 +3332,20 @@ export class Viewport3D {
       origin: s.origin.enabled ? { ...s.origin.transform, axis: s.origin.axis } : null,
     });
 
+    // Modo "Superficie 3D": proyecta el trazo directo sobre la malla del objeto bajo el cursor.
+    if (s.placement.mode === "surface") {
+      const hit = this.backend.pickSurface(ndcX, ndcY, this.camera);
+      if (hit) {
+        this.lastSurfaceNormal = hit.normal;
+        return {
+          x: hit.point.x + hit.normal.x * 0.65,
+          y: hit.point.y + hit.normal.y * 0.65,
+          z: hit.point.z + hit.normal.z * 0.65,
+        };
+      }
+      this.lastSurfaceNormal = null;
+    }
+
     // Modo "sobre el trazo": la profundidad sale del trazo que esta debajo del
     // cursor. Si no hay ninguno a tiro, se cae al plano, que es el respaldo
     // razonable: dibujar en el aire a la profundidad de la vista.
@@ -3248,6 +3373,9 @@ export class Viewport3D {
   /** Normal del plano de dibujo activo, para que el trazo la guarde. */
   private planeNormal(): V3 {
     const s = this.api.settings();
+    if (s.placement.mode === "surface" && this.lastSurfaceNormal) {
+      return { ...this.lastSurfaceNormal };
+    }
     return planeNormalFor(
       s.drawPlane,
       this.camera,

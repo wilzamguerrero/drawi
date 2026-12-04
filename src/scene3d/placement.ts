@@ -29,16 +29,17 @@ import { endpointsOf } from "./snap";
 import { POINT_FLOATS, POS_OFFSET, type Stroke3D } from "./types";
 import { normalize3, set3, sub3, v3, type V3 } from "./vec3";
 
-export type StrokePlacement = "plane" | "origin" | "cursor" | "stroke";
+export type StrokePlacement = "plane" | "origin" | "cursor" | "stroke" | "surface";
 
 export const PLACEMENT_LABELS: Record<StrokePlacement, string> = {
   plane: "En el plano",
   origin: "Origen",
   cursor: "Ancla",
   stroke: "Sobre el trazo",
+  surface: "Superficie 3D",
 };
 
-export const PLACEMENT_ORDER: StrokePlacement[] = ["plane", "origin", "cursor", "stroke"];
+export const PLACEMENT_ORDER: StrokePlacement[] = ["plane", "surface", "origin", "cursor", "stroke"];
 
 /** Qué puntos de los trazos existentes sirven de referencia en modo "trazo". */
 export type StrokeTarget = "all" | "ends" | "first";

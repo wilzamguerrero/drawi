@@ -942,12 +942,80 @@ export class Scene3DBackend {
     this.gizmoGroup = group;
     this.scene.add(group);
 
-    for (const axis of ["x", "y", "z"] as GizmoAxisName[]) {
+    for (const axis of ["x", "y", "z"] as const) {
       for (const mesh of buildGizmoAxis(mode, axis)) {
         mesh.userData.axis = axis;
         group.add(mesh);
       }
     }
+    // En modo escala, cubo blanco central para escalado proporcional uniforme (XYZ).
+    if (mode === "scale") {
+      const centerMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.24, 0.24),
+        new THREE.MeshBasicMaterial({
+          color: AXIS_COLORS.all,
+          transparent: true,
+          opacity: 0.92,
+          depthTest: false,
+          depthWrite: false,
+        }),
+      );
+      centerMesh.userData.axis = "all";
+      centerMesh.renderOrder = LIVE_RENDER_ORDER + 2;
+      group.add(centerMesh);
+    }
+  }
+
+  /**
+   * Intersección exacta del rayo de pantalla con las superficies de los objetos
+   * 3D visibles (cubos, esferas, toroides, cilindros, conos, planos). Devuelve
+   * el punto de impacto y la normal unitaria en espacio mundo.
+   */
+  pickSurface(
+    ndcX: number,
+    ndcY: number,
+    cam: Camera3DState,
+  ): { point: V3; normal: V3 } | null {
+    if (!this.renderer || this.objectEntries.size === 0) return null;
+    const aspect = this.width / Math.max(1, this.height);
+    const near = Math.max(0.05, cam.distance * 0.005);
+    const far = Math.max(near * 200, cam.distance * 60);
+    const eye = eyeOf(cam, this.eyeScratch);
+    const fwd = forwardOf(cam, this.fwdScratch);
+    this.dummy.fov = (cam.fovY * 180) / Math.PI;
+    this.dummy.aspect = aspect;
+    this.dummy.near = near;
+    this.dummy.far = far;
+    this.dummy.position.set(eye.x, eye.y, eye.z);
+    this.dummy.lookAt(eye.x + fwd.x, eye.y + fwd.y, eye.z + fwd.z);
+    this.dummy.updateProjectionMatrix();
+    this.dummy.updateMatrixWorld();
+
+    const meshes: THREE.Object3D[] = [];
+    for (const entry of this.objectEntries.values()) {
+      if (entry.mesh.visible) {
+        entry.mesh.updateMatrixWorld(true);
+        meshes.push(entry.mesh);
+      }
+    }
+    if (meshes.length === 0) return null;
+
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.dummy);
+    const hits = rc.intersectObjects(meshes, false);
+    if (hits.length === 0) return null;
+
+    const hit = hits[0]!;
+    const n = new THREE.Vector3(0, 1, 0);
+    if (hit.face) {
+      n.copy(hit.face.normal);
+      const normalMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
+      n.applyMatrix3(normalMat).normalize();
+    }
+    return {
+      point: { x: hit.point.x, y: hit.point.y, z: hit.point.z },
+      normal: { x: n.x, y: n.y, z: n.z },
+    };
   }
 
   /**
