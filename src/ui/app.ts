@@ -23,6 +23,7 @@ import { RadialMenu } from "./hotbox/radial-menu";
 import { RadialChips } from "./hotbox/radial-chips";
 import type { MenuHooks } from "./hotbox/menu";
 import { CommandPalette } from "./command-palette";
+import { syncAdaptiveContrast } from "./adaptive-contrast";
 import { PantoneWheel } from "./pantone-wheel";
 import { Panels } from "./panels";
 import { SideDock } from "./side-dock";
@@ -586,6 +587,7 @@ export class App {
   }
 
   private apply(state: EditorState): void {
+    syncAdaptiveContrast(this.editor.doc.meta.background);
     this.topBar.update(state);
     this.statusBar.update(state);
     this.sideDock.update(state);

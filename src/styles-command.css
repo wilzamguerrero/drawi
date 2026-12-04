@@ -1015,13 +1015,15 @@
 }
 
 /* ==========================================================================
-   Modo Transparente Adaptativo (`html.ui-ghost`)
+   Modo Transparente con Contraste Adaptativo WCAG (`html.ui-ghost`)
 
    Oculta todas las pieles de materia, fondos oscuros y sombras en toda la
    interfaz (super-panel Tab, barra lateral, Capas, menú radial, chips rectos
-   y paneles flotantes) y aplica `mix-blend-mode: difference` sobre contenido
-   blanco para que textos, iconos y controles se adapten automáticamente al
-   color del lienzo detrás —igual que el HUD superior—.
+   y paneles flotantes). Usa los tokens `--adapt-*` calculados desde la
+   luminancia real del lienzo (`ui/adaptive-contrast.ts`) + un micro-halo
+   opuesto alrededor de textos e iconos, garantizando legibilidad total sobre
+   cualquier fondo o trazo (incluso grises 50% y colores vivos donde
+   `mix-blend-mode: difference` pierde contraste o invierte colores).
    ========================================================================== */
 
 /* Ocultar pieles orgánicas MateriaEdge, partículas oscuras y sombras globales */
@@ -1033,89 +1035,27 @@ html.ui-ghost .materia-fx {
 }
 
 /* --- Super-panel Tab --- */
-/* `position: absolute` (NO `fixed`, que en Chrome siempre crea un Stacking
-   Context y aísla los hijos!), sin `z-index` ni `overflow: auto`, igual que
-   `.chrome` del HUD superior. Así cada tarjeta con `mix-blend-mode: difference`
-   se mezcla directo contra el lienzo, MIENTRAS el selector HSV y las muestras
-   de Color permanecen en `normal` con sus colores 100% reales sin invertirse. */
 html.ui-ghost .cmd-overlay {
-  position: absolute !important;
-  inset: 0;
   background: transparent !important;
-  overflow: visible !important;
-  z-index: auto !important;
-  mix-blend-mode: normal;
-}
-
-html.ui-ghost .cmd-topbar,
-html.ui-ghost .cmd-card:not([data-module="color"]),
-html.ui-ghost .cmd-card[data-module="color"] .cmd-card-head,
-html.ui-ghost .cmd-card[data-module="color"] .cmd-card-list,
-html.ui-ghost .cmd-card[data-module="color"] .cmd-pal-tabs,
-html.ui-ghost .cmd-card[data-module="color"] .cmd-mini-btn,
-html.ui-ghost .cmd-empty-card {
-  mix-blend-mode: difference;
-}
-
-/* Mantener los controles de color (HSV, hex y muestras) con colores 100% reales */
-html.ui-ghost .cmd-card[data-module="color"] .cmd-card-inner {
-  z-index: auto;
-}
-
-html.ui-ghost .cmd-card[data-module="color"] .cmd-swatch-pair,
-html.ui-ghost .cmd-card[data-module="color"] .cp-root,
-html.ui-ghost .cmd-card[data-module="color"] .cmd-swatches {
-  mix-blend-mode: normal !important;
-}
-
-html.ui-ghost .cmd-topbar,
-html.ui-ghost .cmd-card {
-  will-change: auto;
 }
 
 html.ui-ghost .cmd-empty-card {
-  background: transparent !important;
-  color: #ffffff;
-}
-
-/* Curva de presión sin caja de color ni tonos azules en modo transparente */
-html.ui-ghost .pcurve-box,
-html.ui-ghost .pcurve-svg,
-html.ui-ghost .pcurve-preset,
-html.ui-ghost .pcurve-reset {
-  background: transparent !important;
-  border-color: rgba(255, 255, 255, 0.34) !important;
-  color: #ffffff !important;
-}
-
-html.ui-ghost .pcurve-preset.is-active {
-  background: rgba(255, 255, 255, 0.18) !important;
-  border-color: #ffffff !important;
-}
-
-html.ui-ghost .pcurve-line,
-html.ui-ghost .pcurve-handle {
-  stroke: #ffffff !important;
-}
-
-html.ui-ghost .pcurve-handle {
-  fill: #000000 !important;
-}
-
-html.ui-ghost .pcurve-axis,
-html.ui-ghost .pcurve-read {
-  fill: rgba(255, 255, 255, 0.82) !important;
-  color: rgba(255, 255, 255, 0.82) !important;
-}
-
-html.ui-ghost .pcurve-grid,
-html.ui-ghost .pcurve-ref {
-  stroke: rgba(255, 255, 255, 0.25) !important;
+  background: var(--adapt-surface) !important;
+  border: 1px solid var(--adapt-border);
+  color: var(--adapt-fg);
 }
 
 html.ui-ghost .cmd-topbar-inner,
 html.ui-ghost .cmd-card-inner {
-  color: #ffffff;
+  color: var(--adapt-fg);
+  text-shadow:
+    0 0 2px var(--adapt-halo-strong),
+    0 0 6px var(--adapt-halo);
+}
+
+html.ui-ghost .cmd-topbar-inner svg,
+html.ui-ghost .cmd-card-inner svg {
+  filter: drop-shadow(0 0 1.4px var(--adapt-halo-strong));
 }
 
 html.ui-ghost .cmd-input,
@@ -1134,20 +1074,21 @@ html.ui-ghost .cmd-card-ico,
 html.ui-ghost .cmd-search-ico,
 html.ui-ghost .cmd-close-btn,
 html.ui-ghost .cmd-card-toggle,
-html.ui-ghost .cmd-hint {
-  color: #ffffff;
+html.ui-ghost .cmd-hint,
+html.ui-ghost .cmd-pal-tab {
+  color: var(--adapt-fg);
 }
 
 html.ui-ghost .cmd-trail,
 html.ui-ghost .cmd-input::placeholder,
 html.ui-ghost .cmd-widget-note,
 html.ui-ghost .cmd-preset-name {
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--adapt-fg-muted);
 }
 
 html.ui-ghost .cmd-card-head,
 html.ui-ghost .cmd-widget-block {
-  border-bottom-color: rgba(255, 255, 255, 0.28);
+  border-bottom-color: var(--adapt-border);
 }
 
 html.ui-ghost .cmd-quick-modes,
@@ -1160,9 +1101,9 @@ html.ui-ghost .cmd-hint,
 html.ui-ghost .cmd-dyn-btn,
 html.ui-ghost .cmd-toggle,
 html.ui-ghost .cmd-preset-cell,
-html.ui-ghost .cmd-pcurve-block .pcurve {
-  background: transparent !important;
-  border-color: rgba(255, 255, 255, 0.34) !important;
+html.ui-ghost .cmd-pal-tab {
+  background: var(--adapt-surface) !important;
+  border-color: var(--adapt-border) !important;
   box-shadow: none !important;
 }
 
@@ -1172,46 +1113,106 @@ html.ui-ghost .cmd-qpill.is-active,
 html.ui-ghost .cmd-mini-btn.is-active,
 html.ui-ghost .cmd-dyn-btn.is-on,
 html.ui-ghost .cmd-toggle.is-on,
-html.ui-ghost .cmd-row.is-active,
+html.ui-ghost .cmd-pal-tab.is-active,
+html.ui-ghost .cmd-row.is-active {
+  background: var(--adapt-surface-active) !important;
+  border-color: var(--adapt-accent) !important;
+  color: var(--adapt-fg) !important;
+}
+
 html.ui-ghost .cmd-row:hover {
-  background: rgba(255, 255, 255, 0.16) !important;
-  border-color: #ffffff !important;
+  background: var(--adapt-surface) !important;
 }
 
 html.ui-ghost .cmd-toggle-knob {
-  background: #ffffff !important;
+  background: var(--adapt-knob) !important;
   box-shadow: none !important;
+}
+
+html.ui-ghost .cmd-toggle.is-on .cmd-toggle-knob {
+  background: var(--adapt-accent) !important;
 }
 
 html.ui-ghost .cmd-num-range {
   background: linear-gradient(
     to right,
-    #ffffff var(--fill, 0%),
-    rgba(255, 255, 255, 0.28) var(--fill, 0%)
+    var(--adapt-accent) var(--fill, 0%),
+    var(--adapt-track) var(--fill, 0%)
   ) !important;
+  box-shadow: 0 0 0 1px var(--adapt-halo);
 }
 
 html.ui-ghost .cmd-num-range::-webkit-slider-thumb {
-  background: #ffffff !important;
-  border-color: transparent !important;
+  background: var(--adapt-knob) !important;
+  border: 2px solid var(--adapt-halo-strong) !important;
 }
 
 html.ui-ghost .cmd-num-range::-moz-range-thumb {
-  background: #ffffff !important;
-  border-color: transparent !important;
+  background: var(--adapt-knob) !important;
+  border: 2px solid var(--adapt-halo-strong) !important;
 }
 
 html.ui-ghost .cmd-hit,
 html.ui-ghost .cmd-count,
 html.ui-ghost .cmd-card-badge {
-  color: #ffffff !important;
-  background: rgba(255, 255, 255, 0.16) !important;
-  border-color: rgba(255, 255, 255, 0.5) !important;
+  color: var(--adapt-accent) !important;
+  background: var(--adapt-surface-active) !important;
+  border-color: var(--adapt-accent) !important;
+}
+
+/* Curva de presión limpia y adaptable */
+html.ui-ghost .pcurve-box,
+html.ui-ghost .pcurve-svg {
+  background: var(--adapt-surface) !important;
+  border-color: var(--adapt-border) !important;
+}
+
+html.ui-ghost .pcurve-svg {
+  background: transparent !important;
+}
+
+html.ui-ghost .pcurve-preset,
+html.ui-ghost .pcurve-reset {
+  background: var(--adapt-surface) !important;
+  border-color: var(--adapt-border) !important;
+  color: var(--adapt-fg) !important;
+}
+
+html.ui-ghost .pcurve-preset.is-active {
+  background: var(--adapt-surface-active) !important;
+  border-color: var(--adapt-accent) !important;
+  color: var(--adapt-fg) !important;
+}
+
+html.ui-ghost .pcurve-line {
+  stroke: var(--adapt-accent) !important;
+}
+
+html.ui-ghost .pcurve-handle {
+  fill: var(--adapt-halo-strong) !important;
+  stroke: var(--adapt-accent) !important;
+}
+
+html.ui-ghost .pcurve-axis,
+html.ui-ghost .pcurve-read {
+  fill: var(--adapt-fg-muted) !important;
+  color: var(--adapt-fg-muted) !important;
+}
+
+html.ui-ghost .pcurve-grid,
+html.ui-ghost .pcurve-ref {
+  stroke: var(--adapt-border) !important;
 }
 
 /* --- Barra lateral izquierda y panel de Capas --- */
 html.ui-ghost .side-dock {
-  mix-blend-mode: difference;
+  text-shadow:
+    0 0 2px var(--adapt-halo-strong),
+    0 0 5px var(--adapt-halo);
+}
+
+html.ui-ghost .side-dock svg {
+  filter: drop-shadow(0 0 1.4px var(--adapt-halo-strong));
 }
 
 html.ui-ghost .dock-tabs {
@@ -1232,84 +1233,106 @@ html.ui-ghost .layers-blend-select,
 html.ui-ghost .layers-blend-chev,
 html.ui-ghost .layers-locks .btn,
 html.ui-ghost .layers-footer .btn {
-  color: #ffffff !important;
+  color: var(--adapt-fg) !important;
 }
 
 html.ui-ghost .dock-head,
 html.ui-ghost .layers-head,
 html.ui-ghost .layers-footer {
-  border-color: rgba(255, 255, 255, 0.28) !important;
+  border-color: var(--adapt-border) !important;
 }
 
 html.ui-ghost .dock-tab.is-open,
 html.ui-ghost .dock-tool-btn.is-active,
+html.ui-ghost .layer-row.is-active {
+  background: var(--adapt-surface-active) !important;
+  border-color: var(--adapt-accent) !important;
+}
+
 html.ui-ghost .dock-tab:hover,
-html.ui-ghost .layer-row.is-active,
 html.ui-ghost .layer-row:hover {
-  background: rgba(255, 255, 255, 0.16) !important;
-  border-color: #ffffff !important;
+  background: var(--adapt-surface-hover) !important;
+  border-color: var(--adapt-border-strong) !important;
 }
 
 html.ui-ghost .dock-tab.is-active::after {
-  background: #ffffff !important;
+  background: var(--adapt-accent) !important;
 }
 
 html.ui-ghost .dock-sep {
-  background: rgba(255, 255, 255, 0.32) !important;
+  background: var(--adapt-border) !important;
 }
 
 html.ui-ghost .layer-row,
 html.ui-ghost .layers-blend-select,
 html.ui-ghost .layers-locks .btn,
 html.ui-ghost .layers-footer .btn {
-  background: transparent !important;
-  border-color: rgba(255, 255, 255, 0.3) !important;
+  background: var(--adapt-surface) !important;
+  border-color: var(--adapt-border) !important;
   box-shadow: none !important;
 }
 
 /* --- Menú radial (Q / clic derecho) --- */
-html.ui-ghost .radial-menu {
-  mix-blend-mode: difference;
-}
-
 html.ui-ghost .rm-container {
   filter: none !important;
 }
 
 html.ui-ghost .rm-sector,
-html.ui-ghost .rm-sub-sector,
+html.ui-ghost .rm-sector-main,
+html.ui-ghost .rm-sector-sub,
 html.ui-ghost .rm-center-bg {
-  fill: transparent !important;
-  stroke: rgba(255, 255, 255, 0.42) !important;
+  fill: var(--adapt-surface) !important;
+  stroke: var(--adapt-border-strong) !important;
   stroke-width: 1.2px !important;
 }
 
 html.ui-ghost .rm-sector:hover,
+html.ui-ghost .rm-sector.is-hover,
 html.ui-ghost .rm-sector.is-active,
-html.ui-ghost .rm-sector.is-hovered {
-  fill: rgba(255, 255, 255, 0.18) !important;
-  stroke: #ffffff !important;
+html.ui-ghost .rm-sector.is-onpath {
+  fill: var(--adapt-surface-hover) !important;
+  stroke: var(--adapt-accent) !important;
 }
 
 html.ui-ghost .rm-center-btn,
 html.ui-ghost .rm-tooltip {
-  background: transparent !important;
-  border: 1px solid rgba(255, 255, 255, 0.42) !important;
+  background: var(--adapt-surface-hover) !important;
+  border: 1px solid var(--adapt-border-strong) !important;
   box-shadow: none !important;
-  color: #ffffff !important;
+  color: var(--adapt-fg) !important;
+  text-shadow: 0 0 2px var(--adapt-halo-strong);
+}
+
+html.ui-ghost .rm-center-btn:hover {
+  background: var(--adapt-surface-active) !important;
+  border-color: var(--adapt-accent) !important;
 }
 
 html.ui-ghost .rm-icon,
-html.ui-ghost .rm-label {
-  color: #ffffff !important;
-  fill: #ffffff !important;
+html.ui-ghost .rm-icon svg,
+html.ui-ghost .rm-icon.is-hover svg,
+html.ui-ghost .rm-icon-text,
+html.ui-ghost .rm-icon-dial,
+html.ui-ghost .rm-center-label,
+html.ui-ghost .rm-center-btn.can-back .rm-center-label,
+html.ui-ghost .rm-center-btn:hover .rm-center-label,
+html.ui-ghost .rm-brand-zence,
+html.ui-ghost .rm-brand-draw,
+html.ui-ghost .rm-dial-name,
+html.ui-ghost .rm-dial-read {
+  color: var(--adapt-fg) !important;
+  text-shadow: 0 0 2px var(--adapt-halo-strong);
+}
+
+html.ui-ghost .rm-icon svg {
+  filter: drop-shadow(0 0 1.6px var(--adapt-halo-strong));
+}
+
+html.ui-ghost .rm-center-icon {
+  color: var(--adapt-accent) !important;
 }
 
 /* --- Chips radiales y rectos flotantes --- */
-html.ui-ghost .rm-chips {
-  mix-blend-mode: difference;
-}
-
 html.ui-ghost .rm-chip,
 html.ui-ghost .rm-chip-svg,
 html.ui-ghost .rm-hub {
@@ -1318,34 +1341,54 @@ html.ui-ghost .rm-hub {
 }
 
 html.ui-ghost .rm-chip-sector {
-  fill: transparent !important;
-  stroke: rgba(255, 255, 255, 0.42) !important;
+  fill: var(--adapt-surface) !important;
+  stroke: var(--adapt-border-strong) !important;
   stroke-width: 1.2px !important;
 }
 
 html.ui-ghost .rm-chip-sector:hover,
 html.ui-ghost .rm-chip.is-active .rm-chip-sector {
-  fill: rgba(255, 255, 255, 0.18) !important;
-  stroke: #ffffff !important;
+  fill: var(--adapt-surface-hover) !important;
+  stroke: var(--adapt-accent) !important;
 }
 
 html.ui-ghost .rm-chip-dot,
 html.ui-ghost .rm-hub {
-  background: transparent !important;
-  border: 1px solid rgba(255, 255, 255, 0.42) !important;
-  color: #ffffff !important;
+  background: var(--adapt-surface-hover) !important;
+  border: 1px solid var(--adapt-border-strong) !important;
+  color: var(--adapt-fg) !important;
+}
+
+html.ui-ghost .rm-hub-half {
+  color: var(--adapt-fg) !important;
+}
+
+html.ui-ghost .rm-hub-half:hover,
+html.ui-ghost .rm-hub.is-moving .rm-hub-move,
+html.ui-ghost .rm-hub.is-rotating .rm-hub-rotate,
+html.ui-ghost .rm-chip-dot:hover {
+  background: var(--adapt-surface-active) !important;
+  color: var(--adapt-accent) !important;
+  border-color: var(--adapt-accent) !important;
 }
 
 html.ui-ghost .rm-chip-label {
-  color: #ffffff !important;
+  color: var(--adapt-fg) !important;
+  text-shadow: 0 0 2px var(--adapt-halo-strong);
+}
+
+html.ui-ghost .rm-chip-label svg,
+html.ui-ghost .rm-hub svg,
+html.ui-ghost .rm-chip-dot svg {
+  filter: drop-shadow(0 0 1.4px var(--adapt-halo-strong));
 }
 
 /* --- Paneles flotantes y ayuda --- */
 html.ui-ghost .panel-card,
 html.ui-ghost .help-dialog {
-  mix-blend-mode: difference;
-  background: transparent !important;
-  border: 1px solid rgba(255, 255, 255, 0.32) !important;
+  background: var(--adapt-surface-hover) !important;
+  border: 1px solid var(--adapt-border-strong) !important;
   box-shadow: none !important;
-  color: #ffffff !important;
+  color: var(--adapt-fg) !important;
+  text-shadow: 0 0 2px var(--adapt-halo-strong);
 }

@@ -173,26 +173,27 @@ body {
   gap: 16px;
   max-width: calc(100vw - 32px);
   pointer-events: none;
-  /* Blanco puro: es la clave de la saturación del difference. Cuanto más cerca
-     de (255,255,255) esté la tinta, más intenso es el 255 - fondo. Cualquier
-     gris apaga la inversión. Todo el HUD hereda estas variables. */
-  --hud-ink: #ffffff;
-  --hud-ink-soft: rgba(255, 255, 255, 0.85);
-  --hud-track: rgba(255, 255, 255, 0.55);
+  /* Contraste adaptativo WCAG según la luminancia real del lienzo, más un
+     micro-halo opuesto que recorta texto e iconos sobre trazos de cualquier
+     color (incluidos grises 50% y colores saturados donde `difference` falla). */
+  --hud-ink: var(--adapt-fg, #111318);
+  --hud-ink-soft: var(--adapt-fg-muted, rgba(17, 19, 24, 0.72));
+  --hud-track: var(--adapt-track, rgba(17, 19, 24, 0.24));
   /* Aparición suave: fundido largo y desplazamiento mínimo, con una curva de
      salida (ease-out) para que no "salte" al despertar. */
   transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Inversión exacta por píxel: el contenido es blanco y se mezcla con el lienzo
-   en modo "difference" (resultado = 255 - fondo). Así cada letra se invierte
-   contra el color que tiene justo debajo y el cambio ocurre donde cambia el
-   color del fondo, no por letra. Requiere que ningún ancestro (ver .chrome)
-   cree un contexto de apilamiento que aísle el HUD del lienzo. */
 .hud > * {
   pointer-events: auto;
-  mix-blend-mode: difference;
+  text-shadow:
+    0 0 2px var(--adapt-halo-strong, rgba(255, 255, 255, 0.95)),
+    0 0 6px var(--adapt-halo, rgba(255, 255, 255, 0.88));
+}
+
+.hud svg {
+  filter: drop-shadow(0 0 1.4px var(--adapt-halo-strong, rgba(255, 255, 255, 0.95)));
 }
 
 .chrome:not(.is-awake) .hud {

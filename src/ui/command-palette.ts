@@ -169,7 +169,6 @@ export class CommandPalette {
   private query = "";
   private hideTimer = 0;
   private enterTimer = 0;
-  private ghostScroll = 0;
 
   // Widgets persistentes para no perder el estado de arrastre.
   private colorPicker: ColorPicker | null = null;
@@ -342,32 +341,11 @@ export class CommandPalette {
       }
     });
     this.el.addEventListener("keydown", (e) => this.onKey(e));
-    // En modo transparente, `.cmd-overlay` usa `overflow: visible` para no aislar
-    // `mix-blend-mode: difference` de cada tarjeta (permitiendo que el selector de
-    // Color conserve sus colores reales). Desplazamos con `margin-top` al girar la rueda.
-    this.el.addEventListener(
-      "wheel",
-      (e) => {
-        if (!this.open || !this.ghostMode) return;
-        const maxScroll = Math.max(0, this.shell.scrollHeight - window.innerHeight + 84);
-        if (maxScroll <= 0) return;
-        e.preventDefault();
-        this.ghostScroll = Math.max(0, Math.min(maxScroll, this.ghostScroll + e.deltaY));
-        this.shell.style.marginTop = `${-this.ghostScroll}px`;
-      },
-      { passive: false },
-    );
     window.addEventListener("resize", this.onResize);
   }
 
   private applyGhostMode(): void {
     document.documentElement.classList.toggle("ui-ghost", this.ghostMode);
-    if (!this.ghostMode) {
-      this.ghostScroll = 0;
-      if (this.shell) this.shell.style.marginTop = "";
-    } else if (this.el && this.open) {
-      this.el.scrollTop = 0;
-    }
   }
 
   private readGhostPref(): boolean {
@@ -412,10 +390,6 @@ export class CommandPalette {
     this.syncQuickModes();
     this.renderBoard();
 
-    if (this.ghostMode) {
-      this.ghostScroll = 0;
-      this.shell.style.marginTop = "";
-    }
     this.topEdge.start();
     for (const e of this.cardEdges) e.start();
 
