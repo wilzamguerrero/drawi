@@ -358,6 +358,9 @@ export class CollabPanel {
 
   private captureSnapshot(): string | null {
     try {
+      // Horneamos acuarela y pincel ráster para que también se sincronicen en vivo
+      this.editor.bakeAllAquaLayers();
+      this.editor.flattenRasterLayers();
       return serializeProject({
         doc: this.editor.doc,
         brush: this.editor.brush,
@@ -375,9 +378,13 @@ export class CollabPanel {
     this.applyingRemote = true;
     let createdOwnLayer = false;
     try {
-      // Preservamos la capa activa local para no interrumpir al artista mientras dibuja
+      // Preservamos la capa activa local y la cámara 3D propia para no mover la vista del artista
       const prevActiveId = this.editor.doc.activeLayerId;
+      const hadOwnCam3d = this.editor.doc.scene3dLayers.length > 0;
+      const prevCam3d = { ...this.editor.doc.camera3d };
+
       applyProject(this.editor.doc, project);
+      if (hadOwnCam3d) this.editor.doc.camera3d = prevCam3d;
       this.enforceLayerLocks();
 
       const myId = this.client.currentProfile.id;
@@ -397,7 +404,18 @@ export class CollabPanel {
         this.editor.doc.setActiveLayer(prevActiveId);
       }
 
+      // Si el snapshot trae contenido 3D, aseguramos que el visor 3D esté montado para pintarlo
+      const has3d =
+        this.editor.doc.strokes3d.length > 0 ||
+        this.editor.doc.fills3d.length > 0 ||
+        this.editor.doc.objects3d.length > 0;
+      if (has3d) {
+        void this.editor.viewport3d;
+      }
+
+      this.editor.doc.spaceRevision++;
       this.editor.reload();
+      this.editor.touchSpace();
 
       // Solo limpiamos la vista previa remota DESPUÉS de que el trazo definitivo ya está en pantalla → 0 parpadeo!
       if (fromPeerId) {

@@ -343,6 +343,7 @@ export function applyProject(doc: SceneDocument, file: ProjectFile): void {
   if ((file.version ?? 0) < 3) doc.dropEmptyMatterLayers();
 
   doc.inkRevision++;
+  doc.spaceRevision++;
 }
 
 /** Abre un selector de archivo y devuelve el texto elegido. */
