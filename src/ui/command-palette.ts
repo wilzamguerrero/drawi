@@ -140,6 +140,8 @@ export class CommandPalette {
   readonly el: HTMLElement;
   private open = false;
 
+  private static readonly GHOST_KEY = "drawi.ui.ghost";
+
   private editor: Editor;
   private hooks: MenuHooks;
   private ports: PalettePorts;
@@ -150,6 +152,8 @@ export class CommandPalette {
   private input: HTMLInputElement;
   private clearBtn: HTMLButtonElement;
   private matchCount: HTMLElement;
+  private ghostBtn!: HTMLButtonElement;
+  private ghostMode = false;
   private quickModes: Map<BrushMode, HTMLButtonElement> = new Map();
   private quickSelectBtn!: HTMLButtonElement;
   private board: HTMLElement;
@@ -165,6 +169,7 @@ export class CommandPalette {
   private query = "";
   private hideTimer = 0;
   private enterTimer = 0;
+  private ghostScroll = 0;
 
   // Widgets persistentes para no perder el estado de arrastre.
   private colorPicker: ColorPicker | null = null;
@@ -271,6 +276,25 @@ export class CommandPalette {
       quickTools.appendChild(diagBtn);
     }
 
+    // Modo transparente: oculta los fondos/sombras de materia y adapta textos/iconos al lienzo.
+    this.ghostMode = this.readGhostPref();
+    this.applyGhostMode();
+    this.ghostBtn = el("button", {
+      class: `cmd-qpill${this.ghostMode ? " is-active" : ""}`,
+      type: "button",
+      title: "Ocultar fondos de materia y adaptar la interfaz al color del lienzo",
+      html: `${icon(this.ghostMode ? "eyeOff" : "eye")}<span>Transparente</span>`,
+    }) as HTMLButtonElement;
+    this.ghostBtn.addEventListener("click", () => {
+      this.ghostMode = !this.ghostMode;
+      this.writeGhostPref(this.ghostMode);
+      this.applyGhostMode();
+      setClass(this.ghostBtn, "is-active", this.ghostMode);
+      this.ghostBtn.innerHTML = `${icon(this.ghostMode ? "eyeOff" : "eye")}<span>Transparente</span>`;
+      this.editor.status(this.ghostMode ? "Interfaz transparente adaptativa" : "Fondos de materia restaurados");
+    });
+    quickTools.appendChild(this.ghostBtn);
+
     const closeBtn = el("button", {
       class: "cmd-close-btn",
       type: "button",
@@ -318,7 +342,48 @@ export class CommandPalette {
       }
     });
     this.el.addEventListener("keydown", (e) => this.onKey(e));
+    // En modo transparente, `.cmd-overlay` usa `overflow: visible` para no aislar
+    // `mix-blend-mode: difference` de cada tarjeta (permitiendo que el selector de
+    // Color conserve sus colores reales). Desplazamos con `margin-top` al girar la rueda.
+    this.el.addEventListener(
+      "wheel",
+      (e) => {
+        if (!this.open || !this.ghostMode) return;
+        const maxScroll = Math.max(0, this.shell.scrollHeight - window.innerHeight + 84);
+        if (maxScroll <= 0) return;
+        e.preventDefault();
+        this.ghostScroll = Math.max(0, Math.min(maxScroll, this.ghostScroll + e.deltaY));
+        this.shell.style.marginTop = `${-this.ghostScroll}px`;
+      },
+      { passive: false },
+    );
     window.addEventListener("resize", this.onResize);
+  }
+
+  private applyGhostMode(): void {
+    document.documentElement.classList.toggle("ui-ghost", this.ghostMode);
+    if (!this.ghostMode) {
+      this.ghostScroll = 0;
+      if (this.shell) this.shell.style.marginTop = "";
+    } else if (this.el && this.open) {
+      this.el.scrollTop = 0;
+    }
+  }
+
+  private readGhostPref(): boolean {
+    try {
+      return window.localStorage.getItem(CommandPalette.GHOST_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  private writeGhostPref(on: boolean): void {
+    try {
+      window.localStorage.setItem(CommandPalette.GHOST_KEY, on ? "1" : "0");
+    } catch {
+      // Sin almacenamiento (modo privado)
+    }
   }
 
   mount(parent: HTMLElement): void {
@@ -347,6 +412,10 @@ export class CommandPalette {
     this.syncQuickModes();
     this.renderBoard();
 
+    if (this.ghostMode) {
+      this.ghostScroll = 0;
+      this.shell.style.marginTop = "";
+    }
     this.topEdge.start();
     for (const e of this.cardEdges) e.start();
 
@@ -710,16 +779,19 @@ export class CommandPalette {
     if (spec.contextual && spec.isActive?.(s)) card.classList.add("is-contextual");
     if (collapsed) card.classList.add("is-collapsed");
 
-    collapseBtn.addEventListener("click", (ev) => {
+    const toggleCollapse = (ev: Event): void => {
       ev.stopPropagation();
       if (this.collapsedModules.has(spec.id)) {
         this.collapsedModules.delete(spec.id);
         card.classList.remove("is-collapsed");
+        collapseBtn.title = "Colapsar módulo";
       } else {
         this.collapsedModules.add(spec.id);
         card.classList.add("is-collapsed");
+        collapseBtn.title = "Expandir módulo";
       }
-    });
+    };
+    head.addEventListener("click", toggleCollapse);
 
     return card;
   }

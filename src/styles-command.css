@@ -224,7 +224,8 @@
   height: 14px;
 }
 
-.cmd-qpill:hover {
+.cmd-qpill:hover,
+.cmd-qpill.is-active {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: #fff;
@@ -339,6 +340,8 @@
   padding-bottom: 10px;
   margin-bottom: 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+  user-select: none;
 }
 
 .cmd-card-title-wrap {
@@ -529,11 +532,27 @@
   padding-bottom: 10px;
 }
 
-.cmd-pcurve-block .pcurve {
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+.cmd-pcurve-block .pcurve-box {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
   padding: 8px;
+}
+
+.cmd-pcurve-block .pcurve-svg {
+  background: transparent;
+}
+
+.cmd-pcurve-block .pcurve-preset,
+.cmd-pcurve-block .pcurve-reset {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.cmd-pcurve-block .pcurve-preset.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #ffffff;
 }
 
 .cmd-preset-cell {
@@ -993,4 +1012,340 @@
     transition: none !important;
     transform: none !important;
   }
+}
+
+/* ==========================================================================
+   Modo Transparente Adaptativo (`html.ui-ghost`)
+
+   Oculta todas las pieles de materia, fondos oscuros y sombras en toda la
+   interfaz (super-panel Tab, barra lateral, Capas, menú radial, chips rectos
+   y paneles flotantes) y aplica `mix-blend-mode: difference` sobre contenido
+   blanco para que textos, iconos y controles se adapten automáticamente al
+   color del lienzo detrás —igual que el HUD superior—.
+   ========================================================================== */
+
+/* Ocultar pieles orgánicas MateriaEdge, partículas oscuras y sombras globales */
+html.ui-ghost .cmd-card-skin,
+html.ui-ghost .dock-skin,
+html.ui-ghost .materia-fx {
+  opacity: 0 !important;
+  filter: none !important;
+}
+
+/* --- Super-panel Tab --- */
+/* `position: absolute` (NO `fixed`, que en Chrome siempre crea un Stacking
+   Context y aísla los hijos!), sin `z-index` ni `overflow: auto`, igual que
+   `.chrome` del HUD superior. Así cada tarjeta con `mix-blend-mode: difference`
+   se mezcla directo contra el lienzo, MIENTRAS el selector HSV y las muestras
+   de Color permanecen en `normal` con sus colores 100% reales sin invertirse. */
+html.ui-ghost .cmd-overlay {
+  position: absolute !important;
+  inset: 0;
+  background: transparent !important;
+  overflow: visible !important;
+  z-index: auto !important;
+  mix-blend-mode: normal;
+}
+
+html.ui-ghost .cmd-topbar,
+html.ui-ghost .cmd-card:not([data-module="color"]),
+html.ui-ghost .cmd-card[data-module="color"] .cmd-card-head,
+html.ui-ghost .cmd-card[data-module="color"] .cmd-card-list,
+html.ui-ghost .cmd-card[data-module="color"] .cmd-pal-tabs,
+html.ui-ghost .cmd-card[data-module="color"] .cmd-mini-btn,
+html.ui-ghost .cmd-empty-card {
+  mix-blend-mode: difference;
+}
+
+/* Mantener los controles de color (HSV, hex y muestras) con colores 100% reales */
+html.ui-ghost .cmd-card[data-module="color"] .cmd-card-inner {
+  z-index: auto;
+}
+
+html.ui-ghost .cmd-card[data-module="color"] .cmd-swatch-pair,
+html.ui-ghost .cmd-card[data-module="color"] .cp-root,
+html.ui-ghost .cmd-card[data-module="color"] .cmd-swatches {
+  mix-blend-mode: normal !important;
+}
+
+html.ui-ghost .cmd-topbar,
+html.ui-ghost .cmd-card {
+  will-change: auto;
+}
+
+html.ui-ghost .cmd-empty-card {
+  background: transparent !important;
+  color: #ffffff;
+}
+
+/* Curva de presión sin caja de color ni tonos azules en modo transparente */
+html.ui-ghost .pcurve-box,
+html.ui-ghost .pcurve-svg,
+html.ui-ghost .pcurve-preset,
+html.ui-ghost .pcurve-reset {
+  background: transparent !important;
+  border-color: rgba(255, 255, 255, 0.34) !important;
+  color: #ffffff !important;
+}
+
+html.ui-ghost .pcurve-preset.is-active {
+  background: rgba(255, 255, 255, 0.18) !important;
+  border-color: #ffffff !important;
+}
+
+html.ui-ghost .pcurve-line,
+html.ui-ghost .pcurve-handle {
+  stroke: #ffffff !important;
+}
+
+html.ui-ghost .pcurve-handle {
+  fill: #000000 !important;
+}
+
+html.ui-ghost .pcurve-axis,
+html.ui-ghost .pcurve-read {
+  fill: rgba(255, 255, 255, 0.82) !important;
+  color: rgba(255, 255, 255, 0.82) !important;
+}
+
+html.ui-ghost .pcurve-grid,
+html.ui-ghost .pcurve-ref {
+  stroke: rgba(255, 255, 255, 0.25) !important;
+}
+
+html.ui-ghost .cmd-topbar-inner,
+html.ui-ghost .cmd-card-inner {
+  color: #ffffff;
+}
+
+html.ui-ghost .cmd-input,
+html.ui-ghost .cmd-card-title,
+html.ui-ghost .cmd-label,
+html.ui-ghost .cmd-num-val,
+html.ui-ghost .cmd-choice,
+html.ui-ghost .cmd-qpill,
+html.ui-ghost .cmd-mini-btn,
+html.ui-ghost .cmd-mode-btn,
+html.ui-ghost .cmd-qbtn,
+html.ui-ghost .cmd-ico,
+html.ui-ghost .cmd-act,
+html.ui-ghost .cmd-num-btn,
+html.ui-ghost .cmd-card-ico,
+html.ui-ghost .cmd-search-ico,
+html.ui-ghost .cmd-close-btn,
+html.ui-ghost .cmd-card-toggle,
+html.ui-ghost .cmd-hint {
+  color: #ffffff;
+}
+
+html.ui-ghost .cmd-trail,
+html.ui-ghost .cmd-input::placeholder,
+html.ui-ghost .cmd-widget-note,
+html.ui-ghost .cmd-preset-name {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+html.ui-ghost .cmd-card-head,
+html.ui-ghost .cmd-widget-block {
+  border-bottom-color: rgba(255, 255, 255, 0.28);
+}
+
+html.ui-ghost .cmd-quick-modes,
+html.ui-ghost .cmd-mode-strip,
+html.ui-ghost .cmd-qpill,
+html.ui-ghost .cmd-mini-btn,
+html.ui-ghost .cmd-act,
+html.ui-ghost .cmd-choice,
+html.ui-ghost .cmd-hint,
+html.ui-ghost .cmd-dyn-btn,
+html.ui-ghost .cmd-toggle,
+html.ui-ghost .cmd-preset-cell,
+html.ui-ghost .cmd-pcurve-block .pcurve {
+  background: transparent !important;
+  border-color: rgba(255, 255, 255, 0.34) !important;
+  box-shadow: none !important;
+}
+
+html.ui-ghost .cmd-qbtn.is-active,
+html.ui-ghost .cmd-mode-btn.is-active,
+html.ui-ghost .cmd-qpill.is-active,
+html.ui-ghost .cmd-mini-btn.is-active,
+html.ui-ghost .cmd-dyn-btn.is-on,
+html.ui-ghost .cmd-toggle.is-on,
+html.ui-ghost .cmd-row.is-active,
+html.ui-ghost .cmd-row:hover {
+  background: rgba(255, 255, 255, 0.16) !important;
+  border-color: #ffffff !important;
+}
+
+html.ui-ghost .cmd-toggle-knob {
+  background: #ffffff !important;
+  box-shadow: none !important;
+}
+
+html.ui-ghost .cmd-num-range {
+  background: linear-gradient(
+    to right,
+    #ffffff var(--fill, 0%),
+    rgba(255, 255, 255, 0.28) var(--fill, 0%)
+  ) !important;
+}
+
+html.ui-ghost .cmd-num-range::-webkit-slider-thumb {
+  background: #ffffff !important;
+  border-color: transparent !important;
+}
+
+html.ui-ghost .cmd-num-range::-moz-range-thumb {
+  background: #ffffff !important;
+  border-color: transparent !important;
+}
+
+html.ui-ghost .cmd-hit,
+html.ui-ghost .cmd-count,
+html.ui-ghost .cmd-card-badge {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.16) !important;
+  border-color: rgba(255, 255, 255, 0.5) !important;
+}
+
+/* --- Barra lateral izquierda y panel de Capas --- */
+html.ui-ghost .side-dock {
+  mix-blend-mode: difference;
+}
+
+html.ui-ghost .dock-tabs {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+html.ui-ghost .dock-tab,
+html.ui-ghost .dock-title,
+html.ui-ghost .dock-close,
+html.ui-ghost .layers-sl-lbl,
+html.ui-ghost .layers-sl-val,
+html.ui-ghost .layer-name,
+html.ui-ghost .layer-eye,
+html.ui-ghost .layer-kind,
+html.ui-ghost .layer-grip,
+html.ui-ghost .layers-blend-select,
+html.ui-ghost .layers-blend-chev,
+html.ui-ghost .layers-locks .btn,
+html.ui-ghost .layers-footer .btn {
+  color: #ffffff !important;
+}
+
+html.ui-ghost .dock-head,
+html.ui-ghost .layers-head,
+html.ui-ghost .layers-footer {
+  border-color: rgba(255, 255, 255, 0.28) !important;
+}
+
+html.ui-ghost .dock-tab.is-open,
+html.ui-ghost .dock-tool-btn.is-active,
+html.ui-ghost .dock-tab:hover,
+html.ui-ghost .layer-row.is-active,
+html.ui-ghost .layer-row:hover {
+  background: rgba(255, 255, 255, 0.16) !important;
+  border-color: #ffffff !important;
+}
+
+html.ui-ghost .dock-tab.is-active::after {
+  background: #ffffff !important;
+}
+
+html.ui-ghost .dock-sep {
+  background: rgba(255, 255, 255, 0.32) !important;
+}
+
+html.ui-ghost .layer-row,
+html.ui-ghost .layers-blend-select,
+html.ui-ghost .layers-locks .btn,
+html.ui-ghost .layers-footer .btn {
+  background: transparent !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  box-shadow: none !important;
+}
+
+/* --- Menú radial (Q / clic derecho) --- */
+html.ui-ghost .radial-menu {
+  mix-blend-mode: difference;
+}
+
+html.ui-ghost .rm-container {
+  filter: none !important;
+}
+
+html.ui-ghost .rm-sector,
+html.ui-ghost .rm-sub-sector,
+html.ui-ghost .rm-center-bg {
+  fill: transparent !important;
+  stroke: rgba(255, 255, 255, 0.42) !important;
+  stroke-width: 1.2px !important;
+}
+
+html.ui-ghost .rm-sector:hover,
+html.ui-ghost .rm-sector.is-active,
+html.ui-ghost .rm-sector.is-hovered {
+  fill: rgba(255, 255, 255, 0.18) !important;
+  stroke: #ffffff !important;
+}
+
+html.ui-ghost .rm-center-btn,
+html.ui-ghost .rm-tooltip {
+  background: transparent !important;
+  border: 1px solid rgba(255, 255, 255, 0.42) !important;
+  box-shadow: none !important;
+  color: #ffffff !important;
+}
+
+html.ui-ghost .rm-icon,
+html.ui-ghost .rm-label {
+  color: #ffffff !important;
+  fill: #ffffff !important;
+}
+
+/* --- Chips radiales y rectos flotantes --- */
+html.ui-ghost .rm-chips {
+  mix-blend-mode: difference;
+}
+
+html.ui-ghost .rm-chip,
+html.ui-ghost .rm-chip-svg,
+html.ui-ghost .rm-hub {
+  filter: none !important;
+  box-shadow: none !important;
+}
+
+html.ui-ghost .rm-chip-sector {
+  fill: transparent !important;
+  stroke: rgba(255, 255, 255, 0.42) !important;
+  stroke-width: 1.2px !important;
+}
+
+html.ui-ghost .rm-chip-sector:hover,
+html.ui-ghost .rm-chip.is-active .rm-chip-sector {
+  fill: rgba(255, 255, 255, 0.18) !important;
+  stroke: #ffffff !important;
+}
+
+html.ui-ghost .rm-chip-dot,
+html.ui-ghost .rm-hub {
+  background: transparent !important;
+  border: 1px solid rgba(255, 255, 255, 0.42) !important;
+  color: #ffffff !important;
+}
+
+html.ui-ghost .rm-chip-label {
+  color: #ffffff !important;
+}
+
+/* --- Paneles flotantes y ayuda --- */
+html.ui-ghost .panel-card,
+html.ui-ghost .help-dialog {
+  mix-blend-mode: difference;
+  background: transparent !important;
+  border: 1px solid rgba(255, 255, 255, 0.32) !important;
+  box-shadow: none !important;
+  color: #ffffff !important;
 }
