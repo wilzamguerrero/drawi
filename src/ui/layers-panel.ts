@@ -613,8 +613,16 @@ export class LayersPanel {
     if (row.name.textContent !== layer.name && document.activeElement !== row.name) {
       row.name.textContent = layer.name;
     }
-    row.strip.style.background = LAYER_COLOR_HEX[layer.color];
-    setClass(row.strip, "has-color", layer.color !== "none");
+    const stripColor = layer.ownerColor || LAYER_COLOR_HEX[layer.color];
+    row.strip.style.background = stripColor;
+    setClass(row.strip, "has-color", Boolean(layer.ownerColor) || layer.color !== "none");
+    if (layer.ownerName) {
+      row.el.title = layer.locked
+        ? `Capa de ${layer.ownerName} (protegida · pide permiso para editar)`
+        : `Capa de ${layer.ownerName}`;
+    } else {
+      row.el.removeAttribute("title");
+    }
     setClass(row.maskThumb, "is-hidden", !layer.mask);
     setClass(row.maskThumb, "is-inverted", !!layer.mask?.inverted);
     if (layer.mask) {

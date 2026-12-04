@@ -16,6 +16,7 @@ import {
   randomRoomCode,
   type CollabPeer,
   type CollabStatus,
+  type LayerPermissionRequest,
 } from "../collab/client";
 import { CollabOverlay } from "../collab/overlay";
 import { loadRoomLocal, saveRoomLocal } from "../collab/idb-store";
@@ -33,6 +34,8 @@ export class CollabPanel {
   readonly panelEl: HTMLElement;
   /** Capa de partículas MateriaFx (misma animación que IA y Ayuda). */
   readonly fxLayerEl: HTMLElement;
+  /** Contenedor de notificaciones de permisos justo debajo del botón Live. */
+  readonly toastHostEl: HTMLElement;
 
   private readonly client: CollaborationClient;
   private readonly overlay: CollabOverlay;
@@ -49,6 +52,12 @@ export class CollabPanel {
   private applyingRemote = false;
   private commitTimer = 0;
   private localDrawing = false;
+  /** Capas ajenas sobre las que el dueño nos concedió permiso de edición. */
+  private grantedLayers = new Set<string>();
+  /** Timers de respaldo para limpiar trazos remotos si no llegase commit. */
+  private strokeEndTimers = new Map<string, number>();
+  /** Evita spamear el aviso de capa protegida en cada toque consecutivo. */
+  private lastLockedPromptAt = 0;
   private offDirty: (() => void) | null = null;
   private stageDisposers: Array<() => void> = [];
 
@@ -61,10 +70,12 @@ export class CollabPanel {
         this.syncTrigger();
         this.renderPanel(detail);
         if (status === "connected" || status === "local") {
+          this.tagOwnedLayers();
+          this.enforceLayerLocks();
           this.editor.status(
             status === "connected"
-              ? `Sala "${this.client.currentRoom}" conectada (Cloudflare)`
-              : `Sala "${this.client.currentRoom}" activa (modo local multi-pestaña)`,
+              ? `Sala "${this.client.currentRoom}" conectada`
+              : `Sala "${this.client.currentRoom}" activa (modo local)`,
           );
         }
       },
@@ -77,14 +88,44 @@ export class CollabPanel {
         this.overlay.updateCursor(peer);
       },
       onStrokeBatch: (batch) => {
+        const t = this.strokeEndTimers.get(batch.peerId);
+        if (t) {
+          window.clearTimeout(t);
+          this.strokeEndTimers.delete(batch.peerId);
+        }
         this.overlay.appendStrokeBatch(batch);
       },
       onStrokeEnd: (peerId) => {
-        this.overlay.endStroke(peerId);
+        // NO borramos de inmediato para evitar parpadeo: esperamos a que llegue el
+        // commit del documento (onDocCommit) y solo limpiamos tras un respaldo de 900ms.
+        const prev = this.strokeEndTimers.get(peerId);
+        if (prev) window.clearTimeout(prev);
+        const timer = window.setTimeout(() => {
+          this.strokeEndTimers.delete(peerId);
+          this.overlay.endStroke(peerId);
+        }, 900);
+        this.strokeEndTimers.set(peerId, timer);
       },
-      onRequestSnapshot: () => this.captureSnapshot(),
-      onReceiveSnapshot: (json) => this.applyRemoteSnapshot(json),
-      onDocCommit: (_peerId, json) => this.applyRemoteSnapshot(json),
+      onRequestSnapshot: () => {
+        this.tagOwnedLayers();
+        return this.captureSnapshot();
+      },
+      onReceiveSnapshot: (json) => this.applyRemoteSnapshot(json, null, true),
+      onDocCommit: (peerId, json) => this.applyRemoteSnapshot(json, peerId, false),
+      onPermissionRequest: (req) => this.showPermissionRequestToast(req),
+      onPermissionResponse: (res) => {
+        const layer = this.editor.doc.layerById(res.layerId);
+        const layerName = layer?.name ?? "la capa";
+        if (res.granted) {
+          this.grantedLayers.add(res.layerId);
+          this.enforceLayerLocks();
+          this.editor.touchSpace();
+          this.showInfoToast(`${res.ownerName} te permitió editar «${layerName}»`, "#10b981");
+          this.editor.status(`Permiso concedido en «${layerName}»`);
+        } else {
+          this.showInfoToast(`${res.ownerName} rechazó editar «${layerName}»`, "#ef4444");
+        }
+      },
     });
 
     // Botón compacto para la barra superior
@@ -128,6 +169,9 @@ export class CollabPanel {
     this.panelEl.append(this.panelEdge.el, this.panelContentEl);
     this.panelEl.addEventListener("pointerdown", (e) => e.stopPropagation());
 
+    this.toastHostEl = el("div", { class: "collab-toast-host" });
+    this.toastHostEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+
     window.addEventListener("pointerdown", (e) => {
       if (
         this.open &&
@@ -160,6 +204,30 @@ export class CollabPanel {
     const onDown = (e: PointerEvent): void => {
       if (!this.client.isActive || e.button !== 0) return;
       if (this.editor.state.mode3d) return;
+
+      // Si la capa activa pertenece a otro participante y está protegida, ofrece pedir permiso
+      const activeLayer = this.editor.doc.activeLayer;
+      const myId = this.client.currentProfile.id;
+      if (
+        activeLayer &&
+        activeLayer.ownerId &&
+        activeLayer.ownerId !== myId &&
+        !this.grantedLayers.has(activeLayer.id)
+      ) {
+        const now = performance.now();
+        if (now - this.lastLockedPromptAt > 1800) {
+          this.lastLockedPromptAt = now;
+          this.showRequestAccessPrompt(
+            activeLayer.ownerId,
+            activeLayer.ownerName || "Otro artista",
+            activeLayer.ownerColor || "#60a5fa",
+            activeLayer.id,
+            activeLayer.name,
+          );
+        }
+        return;
+      }
+
       this.localDrawing = true;
       const w = worldOf(e);
       const st = this.editor.state;
@@ -189,6 +257,8 @@ export class CollabPanel {
       if (!this.localDrawing) return;
       this.localDrawing = false;
       this.client.endStroke();
+      // Envía el commit casi al instante tras soltar para transición 0-parpadeo en el otro usuario
+      this.scheduleCommit(16);
     };
 
     stage.addEventListener("pointerdown", onDown, { passive: true });
@@ -204,6 +274,38 @@ export class CollabPanel {
     );
   }
 
+  /** Etiqueta cualquier capa nueva (o sin dueño) con el perfil de este participante. */
+  private tagOwnedLayers(): void {
+    const prof = this.client.currentProfile;
+    let changed = false;
+    for (const l of this.editor.doc.layers) {
+      if (!l.ownerId) {
+        l.ownerId = prof.id;
+        l.ownerName = prof.name;
+        l.ownerColor = prof.color;
+        changed = true;
+      } else if (l.ownerId === prof.id && (l.ownerName !== prof.name || l.ownerColor !== prof.color)) {
+        l.ownerName = prof.name;
+        l.ownerColor = prof.color;
+        changed = true;
+      }
+    }
+    if (changed) this.editor.touchSpace();
+  }
+
+  /** Protege las capas ajenas (locked = true) salvo aquellas con permiso concedido. */
+  private enforceLayerLocks(): void {
+    const myId = this.client.currentProfile.id;
+    for (const l of this.editor.doc.layers) {
+      if (l.ownerId && l.ownerId !== myId) {
+        l.locked = !this.grantedLayers.has(l.id);
+      } else if (l.ownerId === myId && l.locked) {
+        // Tus propias capas nunca se quedan bloqueadas por sincronización ajena
+        l.locked = false;
+      }
+    }
+  }
+
   private captureSnapshot(): string | null {
     try {
       return serializeProject({
@@ -216,37 +318,154 @@ export class CollabPanel {
     }
   }
 
-  private applyRemoteSnapshot(json: string): void {
+  private applyRemoteSnapshot(json: string, fromPeerId: string | null, isInitialJoin: boolean): void {
     if (this.applyingRemote) return;
     const project = parseProject(json);
     if (!project) return;
     this.applyingRemote = true;
     try {
-      // Aplicamos solo el documento conservando la cámara, pincel y color propios de este artista
+      // Preservamos la capa activa local para no interrumpir al artista mientras dibuja
+      const prevActiveId = this.editor.doc.activeLayerId;
       applyProject(this.editor.doc, project);
+      this.enforceLayerLocks();
+
+      const myId = this.client.currentProfile.id;
+      const hasOwnLayer = this.editor.doc.layers.some((l) => l.ownerId === myId);
+
+      // Si acabas de unirte a una sala con capas ajenas y aún no tienes una tuya,
+      // creamos automáticamente una capa propia con tu color para que dibujes sin pisar nada.
+      if (isInitialJoin && !hasOwnLayer && this.editor.doc.layers.length > 0) {
+        const mine = this.editor.doc.addLayer();
+        mine.ownerId = myId;
+        mine.ownerName = this.client.currentProfile.name;
+        mine.ownerColor = this.client.currentProfile.color;
+        mine.locked = false;
+        this.editor.doc.setActiveLayer(mine.id);
+        this.scheduleCommit(60);
+      } else if (prevActiveId && this.editor.doc.layerById(prevActiveId)) {
+        this.editor.doc.setActiveLayer(prevActiveId);
+      }
+
       this.editor.reload();
+
+      // Solo limpiamos la vista previa remota DESPUÉS de que el trazo definitivo ya está en pantalla → 0 parpadeo!
+      if (fromPeerId) {
+        const t = this.strokeEndTimers.get(fromPeerId);
+        if (t) {
+          window.clearTimeout(t);
+          this.strokeEndTimers.delete(fromPeerId);
+        }
+        this.overlay.endStroke(fromPeerId);
+      }
+
       if (this.client.currentRoom) {
         void saveRoomLocal(this.client.currentRoom, json);
       }
     } finally {
       window.setTimeout(() => {
         this.applyingRemote = false;
-      }, 40);
+      }, 30);
     }
   }
 
-  private onLocalDocDirty(): void {
+  private scheduleCommit(delayMs: number): void {
     if (this.applyingRemote || !this.client.isActive) return;
     window.clearTimeout(this.commitTimer);
     this.commitTimer = window.setTimeout(() => {
       if (this.applyingRemote || !this.client.isActive) return;
+      this.tagOwnedLayers();
       const snap = this.captureSnapshot();
       if (!snap) return;
       this.client.broadcastDocCommit(snap);
       if (this.client.currentRoom) {
         void saveRoomLocal(this.client.currentRoom, snap);
       }
-    }, 150);
+    }, delayMs);
+  }
+
+  private onLocalDocDirty(): void {
+    if (this.applyingRemote || !this.client.isActive) return;
+    this.scheduleCommit(65);
+  }
+
+  // ------------------------------------------------ notificaciones bajo el botón Live
+
+  private positionToastHost(): void {
+    const r = this.triggerBtn.getBoundingClientRect();
+    this.toastHostEl.style.top = `${Math.round(r.bottom + 8)}px`;
+    this.toastHostEl.style.right = `${Math.max(10, Math.round(window.innerWidth - r.right))}px`;
+  }
+
+  private showPermissionRequestToast(req: LayerPermissionRequest): void {
+    this.positionToastHost();
+    const dot = el("span", { class: "collab-peer-dot" });
+    dot.style.background = req.fromColor;
+
+    const toast = el("div", { class: "collab-toast" });
+    const allowBtn = el("button", { class: "collab-primary", type: "button", text: "Permitir" });
+    const denyBtn = el("button", { class: "collab-ghost", type: "button", text: "Rechazar" });
+
+    const finish = (granted: boolean): void => {
+      this.client.respondLayerPermission(req.fromId, req.layerId, granted);
+      toast.remove();
+      if (granted) this.editor.status(`Permiso concedido a ${req.fromName} en «${req.layerName}»`);
+    };
+    allowBtn.addEventListener("click", () => finish(true));
+    denyBtn.addEventListener("click", () => finish(false));
+
+    toast.append(
+      el("div", { class: "collab-toast-msg" }, [
+        dot,
+        el("span", { text: `${req.fromName} quiere editar tu capa «${req.layerName}»` }),
+      ]),
+      el("div", { class: "collab-btn-row" }, [allowBtn, denyBtn]),
+    );
+    this.toastHostEl.appendChild(toast);
+    window.setTimeout(() => toast.remove(), 25_000);
+  }
+
+  private showRequestAccessPrompt(
+    ownerId: string,
+    ownerName: string,
+    ownerColor: string,
+    layerId: string,
+    layerName: string,
+  ): void {
+    this.positionToastHost();
+    const dot = el("span", { class: "collab-peer-dot" });
+    dot.style.background = ownerColor;
+
+    const toast = el("div", { class: "collab-toast" });
+    const askBtn = el("button", { class: "collab-primary", type: "button", text: "Pedir permiso" });
+    const closeBtn = el("button", { class: "collab-ghost", type: "button", text: "Cerrar" });
+
+    askBtn.addEventListener("click", () => {
+      this.client.requestLayerPermission(ownerId, layerId, layerName);
+      toast.remove();
+      this.showInfoToast(`Solicitud enviada a ${ownerName}…`, ownerColor);
+    });
+    closeBtn.addEventListener("click", () => toast.remove());
+
+    toast.append(
+      el("div", { class: "collab-toast-msg" }, [
+        dot,
+        el("span", { text: `«${layerName}» es de ${ownerName}. Pide permiso para editarla.` }),
+      ]),
+      el("div", { class: "collab-btn-row" }, [askBtn, closeBtn]),
+    );
+    this.toastHostEl.appendChild(toast);
+    window.setTimeout(() => toast.remove(), 9000);
+  }
+
+  private showInfoToast(message: string, color: string): void {
+    this.positionToastHost();
+    const dot = el("span", { class: "collab-peer-dot" });
+    dot.style.background = color;
+    const toast = el("div", { class: "collab-toast collab-toast-info" }, [
+      el("div", { class: "collab-toast-msg" }, [dot, el("span", { text: message })]),
+    ]);
+    this.toastHostEl.appendChild(toast);
+    window.setTimeout(() => toast.remove(), 4500);
   }
 
   private async joinRoom(roomId: string): Promise<void> {
@@ -263,7 +482,7 @@ export class CollabPanel {
     // Restaura copia local de IndexedDB si existe y el lienzo actual está vacío
     const saved = await loadRoomLocal(clean);
     if (saved && this.editor.doc.items.length === 0 && this.editor.doc.strokes3d.length === 0) {
-      this.applyRemoteSnapshot(saved);
+      this.applyRemoteSnapshot(saved, null, false);
     }
 
     this.client.connect(clean, getSavedServerUrl());
@@ -411,6 +630,8 @@ export class CollabPanel {
       sw.style.background = hex;
       sw.addEventListener("click", () => {
         this.client.updateProfile({ color: hex });
+        this.tagOwnedLayers();
+        this.scheduleCommit(30);
         this.renderPanel(detail);
       });
       swatches.appendChild(sw);
@@ -514,6 +735,8 @@ export class CollabPanel {
     window.clearTimeout(this.fxTimer);
     window.clearTimeout(this.bloomTimer);
     window.clearTimeout(this.revealTimer);
+    for (const t of this.strokeEndTimers.values()) window.clearTimeout(t);
+    this.strokeEndTimers.clear();
     this.offDirty?.();
     for (const d of this.stageDisposers) d();
     this.client.disconnect();
@@ -521,6 +744,7 @@ export class CollabPanel {
     this.fx.clear();
     this.panelEdge.dispose();
     this.fxLayerEl.remove();
+    this.toastHostEl.remove();
     this.panelEl.remove();
   }
 }

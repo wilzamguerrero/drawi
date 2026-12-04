@@ -32,6 +32,21 @@ export interface RemoteStrokeBatch {
 
 export type CollabStatus = "disconnected" | "connecting" | "connected" | "local";
 
+export interface LayerPermissionRequest {
+  fromId: string;
+  fromName: string;
+  fromColor: string;
+  layerId: string;
+  layerName: string;
+}
+
+export interface LayerPermissionResponse {
+  ownerId: string;
+  ownerName: string;
+  layerId: string;
+  granted: boolean;
+}
+
 export interface CollabCallbacks {
   onStatus?(status: CollabStatus, detail?: string): void;
   onPeersChange?(peers: CollabPeer[]): void;
@@ -41,6 +56,8 @@ export interface CollabCallbacks {
   onDocCommit?(peerId: string, snapshotJson: string): void;
   onRequestSnapshot?(): string | null;
   onReceiveSnapshot?(snapshotJson: string): void;
+  onPermissionRequest?(req: LayerPermissionRequest): void;
+  onPermissionResponse?(res: LayerPermissionResponse): void;
 }
 
 const STROKE_BATCH_MS = 20;
@@ -297,6 +314,18 @@ export class CollaborationClient {
     this.sendRaw(JSON.stringify(["d", snapshotJson]));
   }
 
+  /** Solicita permiso al dueño de una capa para poder editar su contenido. */
+  requestLayerPermission(ownerId: string, layerId: string, layerName: string): void {
+    if (!this.isActive || !ownerId || !layerId) return;
+    this.sendRaw(JSON.stringify(["pr", ownerId, layerId, layerName]));
+  }
+
+  /** Concede o rechaza el permiso de edición de una capa propia a otro participante. */
+  respondLayerPermission(requesterId: string, layerId: string, granted: boolean): void {
+    if (!this.isActive || !requesterId || !layerId) return;
+    this.sendRaw(JSON.stringify(["pg", requesterId, layerId, granted ? 1 : 0]));
+  }
+
   private flushStrokeBatch(): void {
     window.clearTimeout(this.strokeFlushTimer);
     this.strokeFlushTimer = 0;
@@ -413,6 +442,14 @@ export class CollaborationClient {
           this.bc.postMessage(JSON.stringify([type, this.profile.id, ...arr.slice(1)]));
         } else if (type === "ss") {
           this.bc.postMessage(JSON.stringify(["ss", this.profile.id, arr[1], arr[2]]));
+        } else if (type === "pr") {
+          this.bc.postMessage(
+            JSON.stringify(["pr", arr[1], this.profile.id, this.profile.name, this.profile.color, arr[2], arr[3]]),
+          );
+        } else if (type === "pg") {
+          this.bc.postMessage(
+            JSON.stringify(["pg", arr[1], this.profile.id, this.profile.name, arr[2], arr[3]]),
+          );
         } else {
           this.bc.postMessage(payload);
         }
@@ -550,6 +587,46 @@ export class CollaborationClient {
           if (typeof msg[3] === "string") this.cb.onReceiveSnapshot?.(msg[3]);
         } else if (typeof msg[2] === "string") {
           this.cb.onReceiveSnapshot?.(msg[2]);
+        }
+        break;
+      }
+      case "pr": {
+        if (isLocalBc) {
+          if (String(msg[1] ?? "") !== this.profile.id) return;
+          this.cb.onPermissionRequest?.({
+            fromId: String(msg[2] ?? ""),
+            fromName: String(msg[3] ?? "Artista"),
+            fromColor: String(msg[4] ?? "#60a5fa"),
+            layerId: String(msg[5] ?? ""),
+            layerName: String(msg[6] ?? "Capa"),
+          });
+        } else {
+          this.cb.onPermissionRequest?.({
+            fromId: String(msg[1] ?? ""),
+            fromName: String(msg[2] ?? "Artista"),
+            fromColor: String(msg[3] ?? "#60a5fa"),
+            layerId: String(msg[4] ?? ""),
+            layerName: String(msg[5] ?? "Capa"),
+          });
+        }
+        break;
+      }
+      case "pg": {
+        if (isLocalBc) {
+          if (String(msg[1] ?? "") !== this.profile.id) return;
+          this.cb.onPermissionResponse?.({
+            ownerId: String(msg[2] ?? ""),
+            ownerName: String(msg[3] ?? "Artista"),
+            layerId: String(msg[4] ?? ""),
+            granted: Boolean(msg[5]),
+          });
+        } else {
+          this.cb.onPermissionResponse?.({
+            ownerId: String(msg[1] ?? ""),
+            ownerName: String(msg[2] ?? "Artista"),
+            layerId: String(msg[3] ?? ""),
+            granted: Boolean(msg[4]),
+          });
         }
         break;
       }

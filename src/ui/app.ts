@@ -204,6 +204,7 @@ export class App {
     root.appendChild(this.aiAssistant.panelEl);
     root.appendChild(this.collab.fxLayerEl);
     root.appendChild(this.collab.panelEl);
+    root.appendChild(this.collab.toastHostEl);
 
     this.editor.events.on("state", (s) => this.queue(s));
     this.editor.events.on("status", (m) => this.statusBar.setMessage(m));

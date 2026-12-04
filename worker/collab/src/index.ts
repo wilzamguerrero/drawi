@@ -190,6 +190,30 @@ export class DrawingRoom extends DurableObject<Env> {
         this.broadcast(JSON.stringify(["u", sender.id, nextName, nextColor]), ws);
         break;
       }
+      case "pr": {
+        // Solicitud de permiso para editar una capa ajena: ["pr", targetOwnerId, layerId, layerName]
+        const targetId = typeof parsed[1] === "string" ? parsed[1] : "";
+        if (!targetId) return;
+        const layerId = typeof parsed[2] === "string" ? parsed[2] : "";
+        const layerName = sanitizeText(typeof parsed[3] === "string" ? parsed[3] : null, "Capa", 48);
+        const out = JSON.stringify(["pr", sender.id, sender.name, sender.color, layerId, layerName]);
+        for (const t of this.ctx.getWebSockets(targetId)) {
+          this.safeSend(t, out);
+        }
+        break;
+      }
+      case "pg": {
+        // Respuesta de permiso de capa: ["pg", requesterId, layerId, granted]
+        const targetId = typeof parsed[1] === "string" ? parsed[1] : "";
+        if (!targetId) return;
+        const layerId = typeof parsed[2] === "string" ? parsed[2] : "";
+        const granted = parsed[3] ? 1 : 0;
+        const out = JSON.stringify(["pg", sender.id, sender.name, layerId, granted]);
+        for (const t of this.ctx.getWebSockets(targetId)) {
+          this.safeSend(t, out);
+        }
+        break;
+      }
     }
   }
 

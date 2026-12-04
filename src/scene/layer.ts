@@ -165,6 +165,10 @@ export interface SceneLayer {
   mask?: LayerMask;
   /** Capa de imagen raster (kind === "image"): fuente en dataURL y geometría en mundo. */
   imageSrc?: string;
+  /** Propiedad colaborativa (estilo Magma): quién creó la capa y color de su cursor. */
+  ownerId?: string;
+  ownerName?: string;
+  ownerColor?: string;
   imageX?: number;
   imageY?: number;
   imageW?: number;
