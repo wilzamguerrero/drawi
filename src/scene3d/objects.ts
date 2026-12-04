@@ -15,6 +15,7 @@
 import type { V3 } from "./vec3";
 
 export type PrimitiveKind = "box" | "sphere" | "cylinder" | "cone" | "plane" | "torus";
+export type ObjectKind = PrimitiveKind | "model";
 
 export const PRIMITIVE_LABELS: Record<PrimitiveKind, string> = {
   box: "Cubo",
@@ -44,10 +45,14 @@ export interface Transform3D {
 
 export interface Object3D {
   id: string;
-  kind: PrimitiveKind;
+  kind: ObjectKind;
   layerId: string;
   /** Nombre visible en el panel de capas. */
   name: string;
+  /** Referencia al modelo 3D importado en memoria (GLB/FBX/OBJ/PLY/USDZ). */
+  modelId?: string;
+  /** Si el modelo tiene clips de animación, si están reproduciéndose. */
+  animPlaying?: boolean;
   transform: Transform3D;
   color: string;
   /** Opacidad propia, 0..1: una primitiva de referencia suele querer ir translucida. */
@@ -80,7 +85,7 @@ export const IDENTITY_TRANSFORM = (): Transform3D => ({
 export const DEFAULT_PRIMITIVE_SIZE = 120;
 
 export const makeObject = (
-  kind: PrimitiveKind,
+  kind: ObjectKind,
   id: string,
   layerId: string,
   over: Partial<Object3D> = {},
@@ -88,7 +93,7 @@ export const makeObject = (
   id,
   kind,
   layerId,
-  name: PRIMITIVE_LABELS[kind],
+  name: kind === "model" ? "Modelo 3D" : PRIMITIVE_LABELS[kind],
   transform: IDENTITY_TRANSFORM(),
   // Opaca por defecto: una primitiva es un objeto solido de la escena, no un
   // andamio translucido. La transparencia se ajusta, si se quiere, desde la

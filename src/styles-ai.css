@@ -1,0 +1,665 @@
+/* ==========================================================================
+   Asistente IA flotante + Lanzador orgánico (con borde vivo MateriaEdge)
+   ========================================================================== */
+
+.ai-launcher {
+  position: fixed;
+  right: 22px;
+  bottom: 92px;
+  z-index: 46;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #f3f6ff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  user-select: none;
+  touch-action: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), filter 0.22s ease;
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.36));
+}
+
+.venom-orb {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 116px;
+  height: 116px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.venom-orb-ink {
+  position: absolute;
+  inset: 0;
+  width: 116px;
+  height: 116px;
+  pointer-events: none;
+  filter: url(#venom-ink-goo);
+}
+
+.ai-panel > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.ai-launcher:hover {
+  transform: scale(1.05);
+  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.45));
+}
+
+.ai-launcher.is-active {
+  color: #7eb8ff;
+}
+
+.ai-launcher-dot {
+  position: relative;
+  z-index: 3;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.35);
+  transition: background 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.ai-launcher-dot.is-ready {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+}
+
+.ai-launcher-dot.is-busy {
+  background: #60a5fa;
+  box-shadow: 0 0 10px rgba(96, 165, 250, 0.9);
+  animation: ai-pulse 1s ease-in-out infinite;
+}
+
+@keyframes ai-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.65; }
+}
+
+/* Panel flotante de IA */
+.ai-panel {
+  position: fixed;
+  right: 22px;
+  bottom: 156px;
+  z-index: 52;
+  width: 356px;
+  max-width: calc(100vw - 24px);
+  height: 510px;
+  max-height: calc(100vh - 180px);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px 14px;
+  color: #e9ecf4;
+  font-family: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(10px) scale(0.97);
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  filter: drop-shadow(0 18px 42px rgba(0, 0, 0, 0.55));
+}
+
+.ai-panel.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+.ai-panel-head {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  cursor: grab;
+  user-select: none;
+}
+
+.ai-panel-head:active {
+  cursor: grabbing;
+}
+
+.ai-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-head-ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(96, 165, 250, 0.16);
+  color: #7eb8ff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.ai-head-ico svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ai-title-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ai-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+}
+
+.ai-subtitle {
+  font-size: 10.5px;
+  color: rgba(233, 236, 244, 0.56);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ai-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.ai-hbtn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(233, 236, 244, 0.78);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.ai-hbtn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.ai-hbtn.is-active {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+}
+
+.ai-hbtn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Cuerpo (Chat / Configuración en el mismo panel) */
+.ai-panel-body {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+}
+
+.ai-chat-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-chat-view.is-hidden {
+  display: none;
+}
+
+.ai-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.ai-empty {
+  margin: auto 0;
+  text-align: center;
+  padding: 14px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-empty-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.16);
+  color: #7eb8ff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ai-empty-ico svg {
+  width: 18px;
+  height: 18px;
+}
+
+.ai-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-empty-sub {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: rgba(233, 236, 244, 0.65);
+  max-width: 270px;
+}
+
+.ai-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ai-quick-chip {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #dce4f5;
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ai-quick-chip:hover {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.45);
+}
+
+.ai-msg {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-msg-user {
+  align-self: flex-end;
+  max-width: 88%;
+  background: rgba(59, 130, 246, 0.24);
+  border: 1px solid rgba(96, 165, 250, 0.34);
+  color: #f3f7ff;
+}
+
+.ai-msg-assistant {
+  align-self: flex-start;
+  max-width: 96%;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e6ebf5;
+}
+
+.ai-msg.is-error {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fecaca;
+}
+
+.ai-msg-tag {
+  font-size: 10px;
+  color: #93c5fd;
+  margin-bottom: 3px;
+  font-weight: 500;
+}
+
+.ai-palette-card {
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ai-palette-name {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(233, 236, 244, 0.8);
+  margin-bottom: 6px;
+}
+
+.ai-palette-swatches {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ai-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease;
+}
+
+.ai-swatch:hover {
+  transform: scale(1.12);
+}
+
+.ai-applied-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.ai-applied-badge {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(52, 211, 153, 0.15);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: #6ee7b7;
+}
+
+.ai-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ai-input {
+  flex: 1;
+  resize: none;
+  min-height: 38px;
+  max-height: 96px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #f0f4fc;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  outline: none;
+}
+
+.ai-input:focus {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.ai-send-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  background: rgba(59, 130, 246, 0.32);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  transition: background 0.14s ease;
+}
+
+.ai-send-btn:hover {
+  background: rgba(59, 130, 246, 0.52);
+}
+
+.ai-send-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* Vista de configuración in-place dentro del mismo panel */
+.ai-settings-view {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 4px;
+}
+
+.ai-settings-view.is-open {
+  display: flex;
+}
+
+.ai-set-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ai-set-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f1f5ff;
+}
+
+.ai-link-btn {
+  border: 0;
+  background: transparent;
+  color: #7eb8ff;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.ai-link-btn:hover {
+  text-decoration: underline;
+}
+
+.ai-set-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai-set-label {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(233, 236, 244, 0.56);
+}
+
+.ai-prov-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.ai-prov-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #dbe3f3;
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ai-prov-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.ai-prov-btn.is-active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #ffffff;
+}
+
+.ai-prov-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  flex: none;
+}
+
+.ai-prov-dot.is-on {
+  background: #34d399;
+}
+
+.ai-key-row {
+  display: flex;
+  gap: 6px;
+}
+
+.ai-set-input,
+.ai-set-select {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f0f4fc;
+  font-size: 11.5px;
+  font-family: inherit;
+  outline: none;
+}
+
+.ai-set-select option {
+  background: #141720;
+  color: #f0f4fc;
+}
+
+.ai-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(96, 165, 250, 0.5);
+  background: rgba(59, 130, 246, 0.34);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ai-primary-btn:hover {
+  background: rgba(59, 130, 246, 0.52);
+}
+
+.ai-ghost-btn {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #dbe3f3;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ai-ghost-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.ai-conn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+}
+
+.ai-conn-ok {
+  font-size: 11.5px;
+  color: #6ee7b7;
+  font-weight: 500;
+}
+
+.ai-device-box {
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.1);
+  border: 1px solid rgba(96, 165, 250, 0.32);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.ai-device-code {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #93c5fd;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.ai-device-hint {
+  font-size: 11px;
+  color: rgba(233, 236, 244, 0.72);
+}
+
+.ai-device-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ai-set-hint.is-err {
+  font-size: 11px;
+  color: #fca5a5;
+}

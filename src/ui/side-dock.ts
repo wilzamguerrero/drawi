@@ -64,7 +64,11 @@ export class SideDock {
       html: icon("select"),
     }) as HTMLButtonElement;
     this.selectBtn.addEventListener("click", () => {
-      this.editor.setTool("select");
+      if (this.editor.mode3d) {
+        this.editor.setScene3D({ tool: "object" });
+      } else {
+        this.editor.setTool("select");
+      }
       blurSoon(this.selectBtn);
     });
     strip.appendChild(this.selectBtn);
@@ -82,6 +86,10 @@ export class SideDock {
       btn.addEventListener("click", () => {
         this.editor.setTool("brush");
         this.editor.setBrush({ mode: m.mode });
+        if (this.editor.mode3d && this.editor.state.scene3dSettings.tool !== "brush") {
+          this.editor.selectObject3D(null);
+          this.editor.setScene3D({ tool: "brush" });
+        }
         blurSoon(btn);
       });
       this.modeBtns.set(m.mode, btn);
@@ -169,9 +177,15 @@ export class SideDock {
   }
 
   private syncToolState(state: EditorState): void {
-    setClass(this.selectBtn, "is-active", state.tool === "select");
+    const isSelect = state.mode3d
+      ? state.scene3dSettings.tool === "object"
+      : state.tool === "select";
+    const isBrush = state.mode3d
+      ? state.scene3dSettings.tool === "brush"
+      : state.tool === "brush";
+    setClass(this.selectBtn, "is-active", isSelect);
     for (const [mode, btn] of this.modeBtns) {
-      setClass(btn, "is-active", state.tool === "brush" && state.brush.mode === mode);
+      setClass(btn, "is-active", isBrush && state.brush.mode === mode);
     }
   }
 

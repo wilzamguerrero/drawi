@@ -45,7 +45,7 @@ interface LayerItem {
  */
 type DisplayItem =
   | { kind: "layer"; layer: SceneLayer; depth: number }
-  | { kind: "object" | "light"; id: string; label: string; layerId: string; depth: number };
+  | { kind: "strokes3d" | "object" | "light"; id: string; label: string; layerId: string; depth: number };
 
 /**
  * Panel de capas (estilo Photoshop) para el dock lateral.
@@ -248,9 +248,16 @@ export class LayersPanel {
     return out;
   }
 
-  /** Las sub-filas de una capa del espacio: primero las luces, luego los objetos. */
+  /** Las sub-filas de una capa del espacio: trazos 3D, luces y objetos. */
   private spaceChildren(layerId: string, depth: number, out: DisplayItem[]): void {
     const doc = this.editor.doc;
+    out.push({
+      kind: "strokes3d",
+      id: `strokes3d:${layerId}`,
+      label: "Trazos 3D",
+      layerId,
+      depth,
+    });
     // Las luces de la escena no tienen capa propia: son de toda la escena. Se
     // cuelgan de la PRIMERA capa del espacio para que haya donde seleccionarlas,
     // que es lo que pediste; no se duplican bajo cada una.
@@ -336,11 +343,19 @@ export class LayersPanel {
     this.syncHead(state);
   }
 
-  /** ¿Está seleccionada la sub-fila de objeto/luz? */
+  /** ¿Está seleccionada la sub-fila de trazos/objeto/luz? */
   private isChildSelected(
-    it: { kind: "object" | "light"; id: string },
+    it: { kind: "strokes3d" | "object" | "light"; id: string; layerId: string },
     state: EditorState,
   ): boolean {
+    if (it.kind === "strokes3d") {
+      return (
+        state.mode3d &&
+        state.activeLayerId === it.layerId &&
+        state.scene3dSettings.tool !== "object" &&
+        !state.selectedObject
+      );
+    }
     if (it.kind === "object") return state.selectedObject?.id === it.id;
     return false;
   }
@@ -396,26 +411,31 @@ export class LayersPanel {
    * pulsarla, se selecciona el objeto (y se pone la herramienta de objetos, para
    * que el gizmo salga sin un paso extra) o se enciende la luz en el panel.
    */
-  private buildChildRow(it: Extract<DisplayItem, { kind: "object" | "light" }>): Row {
+  private buildChildRow(it: Extract<DisplayItem, { kind: "strokes3d" | "object" | "light" }>): Row {
     const ed = this.editor;
     const glyph = el("span", {
       class: "layer-kind layer-child-kind",
-      html: icon(it.kind === "light" ? "spark" : "cube"),
+      html: icon(it.kind === "strokes3d" ? "pen" : it.kind === "light" ? "spark" : "cube"),
     });
     const name = el("span", { class: "layer-name", text: it.label });
     const eye = el("button", { class: "layer-eye", type: "button", title: "Mostrar/ocultar" });
 
     const refreshEye = (): void => {
       const on =
-        it.kind === "light"
-          ? ed.doc.lights3d.find((l) => l.id === it.id)?.enabled ?? false
-          : !(ed.doc.objectById(it.id)?.hidden ?? true);
+        it.kind === "strokes3d"
+          ? ed.doc.layers.find((l) => l.id === it.layerId)?.visible ?? true
+          : it.kind === "light"
+            ? ed.doc.lights3d.find((l) => l.id === it.id)?.enabled ?? false
+            : !(ed.doc.objectById(it.id)?.hidden ?? true);
       eye.innerHTML = icon(on ? "eye" : "eyeOff");
     };
     refreshEye();
     eye.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (it.kind === "light") {
+      if (it.kind === "strokes3d") {
+        const l = ed.doc.layers.find((x) => x.id === it.layerId);
+        if (l) ed.setLayer(it.layerId, { visible: !l.visible });
+      } else if (it.kind === "light") {
         const l = ed.doc.lights3d.find((x) => x.id === it.id);
         if (l) ed.setLightEnabled(it.id, !l.enabled);
       } else {
@@ -434,8 +454,15 @@ export class LayersPanel {
     rowEl.dataset.id = it.id;
     rowEl.addEventListener("pointerdown", (e) => {
       if ((e as PointerEvent).button !== 0) return;
-      if (it.kind === "object") ed.selectObject3DFromPanel(it.id);
-      else ed.selectLightFromPanel(it.id);
+      if (it.kind === "strokes3d") {
+        ed.setActiveLayer(it.layerId);
+        ed.selectObject3D(null);
+        ed.setScene3D({ tool: "brush" });
+      } else if (it.kind === "object") {
+        ed.selectObject3DFromPanel(it.id);
+      } else {
+        ed.selectLightFromPanel(it.id);
+      }
     });
 
     // La fila de objeto/luz reutiliza la forma de `Row`, pero su `thumb` y

@@ -58,12 +58,15 @@ export interface PlacementSettings {
   target: StrokeTarget;
   /** Radio de captura, en unidades de mundo, para el modo "trazo". */
   radius: number;
+  /** Desplazamiento sobre la normal al dibujar en superficie (negativo = adentro, positivo = afuera). */
+  surfaceOffset: number;
 }
 
 export const DEFAULT_PLACEMENT: PlacementSettings = {
   mode: "plane",
   target: "all",
   radius: 40,
+  surfaceOffset: 0.65,
 };
 
 /**

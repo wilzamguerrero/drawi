@@ -430,10 +430,16 @@ export interface Viewport3DHost {
   selectObject(id: string | null): void;
   /** Cambia el modo del gizmo (W/E/R desde el teclado del visor). */
   setGizmoMode(mode: GizmoMode): void;
+  /** Cambia la herramienta activa del espacio 3D (pincel, suavizar, objetos). */
+  setTool3D?(tool: import("../scene3d/tools3d").Tool3D): void;
+  /** Abre el selector de modelos 3D (GLB/GLTF/FBX/OBJ/PLY/USDZ). */
+  importModel3D?(): void;
   /** Cambia el plano de dibujo 3D desde la barra flotante de profundidad. */
   setDrawPlane?(plane: import("../scene3d/drawplane").DrawPlaneKind): void;
   /** Cambia el modo de colocación 3D (p. ej. "surface" para dibujar sobre objetos). */
   setPlacementMode?(mode: import("../scene3d/placement").StrokePlacement): void;
+  /** Ajusta el desplazamiento sobre la normal en modo superficie (adentro/afuera). */
+  setSurfaceOffset?(offset: number): void;
   /** Muestra u oculta la rejilla del suelo desde la barra flotante 3D. */
   setGridEnabled?(on: boolean): void;
   /** Activa o desactiva el imán a la rejilla desde la barra flotante 3D. */
@@ -557,10 +563,12 @@ export class Viewport3D {
   private readonly originDot: SVGCircleElement;
   /** Barra flotante compacta e iconográfica de plano de dibujo, Origen 3D y rejilla. */
   private readonly planeBar: HTMLElement;
+  private toolBtns = new Map<import("../scene3d/tools3d").Tool3D, HTMLButtonElement>();
   private planeBtns = new Map<import("../scene3d/drawplane").DrawPlaneKind, HTMLButtonElement>();
   private surfaceBtn!: HTMLButtonElement;
   private axisGroup!: HTMLElement;
   private axisBtns = new Map<import("../scene3d/tools3d").OriginPlaneAxis, HTMLButtonElement>();
+  private depthSlider!: HTMLInputElement;
   private depthValEl!: HTMLButtonElement;
   private editOriginBtn!: HTMLButtonElement;
   private resetOriginWrap!: HTMLElement;
@@ -694,6 +702,36 @@ export class Viewport3D {
       e.stopPropagation();
       e.preventDefault();
     };
+
+    // Acceso rápido a herramientas 3D (Pincel / Suavizar / Objetos) sin abrir el super-panel
+    const quickTools: Array<{
+      id: import("../scene3d/tools3d").Tool3D;
+      ico: string;
+      title: string;
+    }> = [
+      { id: "brush", ico: "pen", title: "Pincel 3D — dibujar trazos en el espacio" },
+      { id: "smooth", ico: "brush", title: "Suavizar trazos 3D" },
+      { id: "object", ico: "select", title: "Objetos 3D — seleccionar y transformar con Gizmo" },
+    ];
+    for (const qt of quickTools) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "v3d-pbtn v3d-pico";
+      b.innerHTML = icon(qt.ico);
+      b.title = qt.title;
+      b.addEventListener("pointerdown", (e) => {
+        stop(e);
+        this.api.setTool3D?.(qt.id);
+        this.dirty = true;
+        this.syncPlaneBar();
+      });
+      this.toolBtns.set(qt.id, b);
+      bar.appendChild(b);
+    }
+
+    const sep0 = document.createElement("span");
+    sep0.className = "v3d-psep";
+    bar.appendChild(sep0);
 
     for (const p of planes) {
       const b = document.createElement("button");
@@ -868,38 +906,52 @@ export class Viewport3D {
     sep2.className = "v3d-psep";
     bar.appendChild(sep2);
 
-    const decBtn = document.createElement("button");
-    decBtn.type = "button";
-    decBtn.className = "v3d-pbtn v3d-pico";
-    decBtn.title = "Acercar / bajar plano ([ o Alt+Rueda)";
-    decBtn.innerHTML = icon("minus");
-    decBtn.addEventListener("pointerdown", (e) => {
-      stop(e);
-      this.adjustDepth(-1);
+    const sliderWrap = document.createElement("div");
+    sliderWrap.className = "v3d-slider-wrap";
+
+    this.depthSlider = document.createElement("input");
+    this.depthSlider.type = "range";
+    this.depthSlider.className = "v3d-pslider";
+    this.depthSlider.min = "-400";
+    this.depthSlider.max = "400";
+    this.depthSlider.step = "10";
+    this.depthSlider.value = "0";
+    this.depthSlider.title = "Acercar/alejar plano (o desplazamiento adentro/afuera sobre superficie)";
+    this.depthSlider.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.depthSlider.addEventListener("input", () => {
+      const val = Number(this.depthSlider.value);
+      if (this.api.settings().placement.mode === "surface") {
+        this.api.setSurfaceOffset?.(val);
+        this.dirty = true;
+        this.syncPlaneBar();
+      } else {
+        this.depth = val;
+        this.dirty = true;
+        this.syncPlaneBar();
+        if (this.lastHoverClient) this.updateDepthGuide(this.lastHoverClient.x, this.lastHoverClient.y);
+        this.refreshState();
+      }
     });
 
     this.depthValEl = document.createElement("button");
     this.depthValEl.type = "button";
     this.depthValEl.className = "v3d-pbtn v3d-pdepth";
-    this.depthValEl.title = "Profundidad del plano ([ / ] o Alt+Rueda) · clic para volver a 0";
+    this.depthValEl.title = "Clic para restablecer el valor";
     this.depthValEl.textContent = "0";
     this.depthValEl.addEventListener("pointerdown", (e) => {
       stop(e);
-      this.resetDepth();
-      this.refreshState();
+      if (this.api.settings().placement.mode === "surface") {
+        this.api.setSurfaceOffset?.(0.65);
+        this.dirty = true;
+        this.syncPlaneBar();
+      } else {
+        this.resetDepth();
+        this.refreshState();
+      }
     });
 
-    const incBtn = document.createElement("button");
-    incBtn.type = "button";
-    incBtn.className = "v3d-pbtn v3d-pico";
-    incBtn.title = "Alejar / subir plano (] o Alt+Rueda)";
-    incBtn.innerHTML = icon("plus");
-    incBtn.addEventListener("pointerdown", (e) => {
-      stop(e);
-      this.adjustDepth(1);
-    });
-
-    bar.append(decBtn, this.depthValEl, incBtn);
+    sliderWrap.append(this.depthSlider, this.depthValEl);
+    bar.appendChild(sliderWrap);
 
     const sep3 = document.createElement("span");
     sep3.className = "v3d-psep";
@@ -931,7 +983,17 @@ export class Viewport3D {
       this.syncPlaneBar();
     });
 
-    bar.append(this.snapGridBtn, this.gridVisBtn);
+    const importBtn = document.createElement("button");
+    importBtn.type = "button";
+    importBtn.className = "v3d-pbtn v3d-pico";
+    importBtn.innerHTML = icon("upload");
+    importBtn.title = "Importar modelo 3D (GLB, GLTF, FBX con animación, OBJ, PLY, USDZ)";
+    importBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      this.api.importModel3D?.();
+    });
+
+    bar.append(this.snapGridBtn, this.gridVisBtn, importBtn);
 
     const sep4 = document.createElement("span");
     sep4.className = "v3d-psep";
@@ -982,6 +1044,9 @@ export class Viewport3D {
     }
     this.planeBar.style.display = "flex";
     const s = this.api.settings();
+    for (const [id, btn] of this.toolBtns) {
+      btn.classList.toggle("is-active", s.tool === id);
+    }
     const isSurface = s.placement.mode === "surface";
     for (const [id, btn] of this.planeBtns) {
       btn.classList.toggle("is-active", !isSurface && s.drawPlane === id);
@@ -993,9 +1058,28 @@ export class Viewport3D {
       btn.classList.toggle("is-active", s.origin.axis === ax);
     }
     this.resetOriginWrap.style.display = showOriginControls ? "inline-flex" : "none";
-    const d = Math.round(this.depth);
-    this.depthValEl.textContent = d > 0 ? `+${d}` : String(d);
-    this.depthValEl.classList.toggle("is-active", d !== 0);
+    if (isSurface) {
+      const off = s.placement.surfaceOffset ?? 0.65;
+      this.depthSlider.min = "-20";
+      this.depthSlider.max = "40";
+      this.depthSlider.step = "0.5";
+      this.depthSlider.value = String(off);
+      this.depthSlider.title = "Desplazamiento sobre superficie: negativo = adentro del objeto, positivo = afuera";
+      const rounded = Math.round(off * 10) / 10;
+      this.depthValEl.textContent = rounded > 0 ? `+${rounded}` : String(rounded);
+      this.depthValEl.title = "Desplazamiento sobre superficie · clic para restablecer (+0.7)";
+      this.depthValEl.classList.toggle("is-active", Math.abs(off - 0.65) > 0.05);
+    } else {
+      const d = Math.round(this.depth);
+      this.depthSlider.min = "-400";
+      this.depthSlider.max = "400";
+      this.depthSlider.step = "10";
+      this.depthSlider.value = String(Math.max(-400, Math.min(400, d)));
+      this.depthSlider.title = "Acercar/bajar o alejar/subir plano de dibujo ([ / ] o Alt+Rueda)";
+      this.depthValEl.textContent = d > 0 ? `+${d}` : String(d);
+      this.depthValEl.title = "Profundidad del plano · clic para volver a 0";
+      this.depthValEl.classList.toggle("is-active", d !== 0);
+    }
     this.editOriginBtn.classList.toggle("is-active", s.origin.enabled && s.origin.editing);
     this.snapGridBtn.classList.toggle("is-active", s.snap.source === "grid");
     this.gridVisBtn.classList.toggle("is-active", s.grid.enabled);
@@ -1451,7 +1535,7 @@ export class Viewport3D {
     this.syncScene();
     const tracing = this.gesture?.kind === "stroke";
     const contouring = this.gesture?.kind === "fill" || this.gesture?.kind === "pull";
-    if (!this.dirty && !tracing && !contouring) return;
+    if (!this.dirty && !tracing && !contouring && !this.backend.hasAnimations()) return;
 
     const paint = this.paintMap();
     const paintOf = (id: string): LayerPaint => paint.get(id) ?? HIDDEN_PAINT;
@@ -3337,10 +3421,11 @@ export class Viewport3D {
       const hit = this.backend.pickSurface(ndcX, ndcY, this.camera);
       if (hit) {
         this.lastSurfaceNormal = hit.normal;
+        const off = s.placement.surfaceOffset ?? 0.65;
         return {
-          x: hit.point.x + hit.normal.x * 0.65,
-          y: hit.point.y + hit.normal.y * 0.65,
-          z: hit.point.z + hit.normal.z * 0.65,
+          x: hit.point.x + hit.normal.x * off,
+          y: hit.point.y + hit.normal.y * off,
+          z: hit.point.z + hit.normal.z * off,
         };
       }
       this.lastSurfaceNormal = null;

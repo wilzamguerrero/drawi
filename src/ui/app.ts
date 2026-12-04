@@ -27,6 +27,8 @@ import { syncAdaptiveContrast } from "./adaptive-contrast";
 import { PantoneWheel } from "./pantone-wheel";
 import { Panels } from "./panels";
 import { SideDock } from "./side-dock";
+import { AiAssistant } from "./ai-assistant";
+import { isSupportedModelFile } from "../scene3d/model-loader";
 
 /**
  * Montaje de la aplicacion — lienzo vivo.
@@ -51,6 +53,7 @@ export class App {
   private pantone: PantoneWheel;
   private panels: Panels;
   private sideDock: SideDock;
+  private aiAssistant: AiAssistant;
   private diagnostics: Diagnostics;
   private brushAdvanced: BrushAdvancedPanel;
   private busy: Busy;
@@ -118,6 +121,7 @@ export class App {
     // Panel de diagnóstico integrado (Ctrl+Alt+D / Ctrl+Alt+P). Accesible desde
     // consola como `window.__drawiDiag` y `window.__drawiPerf`.
     this.diagnostics = new Diagnostics(this.editor);
+    this.aiAssistant = new AiAssistant(this.editor);
     (window as unknown as { __drawiDiag: Diagnostics }).__drawiDiag = this.diagnostics;
     (window as unknown as { __drawiPerf: Diagnostics }).__drawiPerf = this.diagnostics;
     // También el editor crudo, para volcar el estado del campo desde consola.
@@ -186,6 +190,8 @@ export class App {
     this.hotbox.mount(root);
     this.radialChips.mount(root);
     this.commandPalette.mount(root);
+    root.appendChild(this.aiAssistant.launcherEl);
+    root.appendChild(this.aiAssistant.panelEl);
 
     this.editor.events.on("state", (s) => this.queue(s));
     this.editor.events.on("status", (m) => this.statusBar.setMessage(m));
@@ -485,8 +491,12 @@ export class App {
     const host = this.stage as HTMLElement;
     const onDragOver = (e: DragEvent): void => {
       if (!e.dataTransfer) return;
-      const hasImage = [...e.dataTransfer.items].some((it) => it.kind === "file" && it.type.startsWith("image/")) || [...(e.dataTransfer.files ?? [])].some((f) => f.name.match(/\.(png|jpe?g|webp|gif|bmp|psd|jpc|jp2)$/i));
-      if (hasImage) {
+      const hasFile =
+        [...e.dataTransfer.items].some((it) => it.kind === "file") ||
+        [...(e.dataTransfer.files ?? [])].some(
+          (f) => f.name.match(/\.(png|jpe?g|webp|gif|bmp|psd|jpc|jp2)$/i) || isSupportedModelFile(f.name),
+        );
+      if (hasFile) {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
         host.classList.add("is-drop-target");
@@ -498,7 +508,10 @@ export class App {
       const files = [...(e.dataTransfer?.files ?? [])] as File[];
       if (files.length === 0) return;
       e.preventDefault();
-      await this.handleImageFiles(files);
+      const models = files.filter((f) => isSupportedModelFile(f.name));
+      const others = files.filter((f) => !isSupportedModelFile(f.name));
+      for (const m of models) await this.editor.importModel3DFile(m);
+      if (others.length > 0) await this.handleImageFiles(others);
     };
     host.addEventListener("dragover", onDragOver);
     host.addEventListener("dragleave", onDragLeave);
@@ -622,6 +635,7 @@ export class App {
     this.hotbox.dispose();
     this.radialChips.dispose();
     this.pantone.dispose();
+    this.aiAssistant.dispose();
     this.panels.dispose();
     this.editor.dispose();
   }

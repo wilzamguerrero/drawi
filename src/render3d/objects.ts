@@ -18,9 +18,11 @@ import * as THREE from "three";
 import {
   DEFAULT_PRIMITIVE_SIZE,
   type Object3D,
+  type ObjectKind,
   type PrimitiveKind,
   type Transform3D,
 } from "../scene3d/objects";
+import { getLoadedModel } from "../scene3d/model-loader";
 
 /**
  * Geometria unitaria de cada primitiva, centrada en el origen.
@@ -93,10 +95,13 @@ export const composeMatrix = (t: Transform3D, out = new THREE.Matrix4()): THREE.
 };
 
 export interface ObjectEntry {
-  mesh: THREE.Mesh;
-  geometry: THREE.BufferGeometry;
-  material: THREE.MeshStandardMaterial;
-  kind: PrimitiveKind;
+  mesh: THREE.Object3D;
+  geometry: THREE.BufferGeometry | null;
+  material: THREE.MeshStandardMaterial | null;
+  kind: ObjectKind;
+  modelId?: string;
+  mixer?: THREE.AnimationMixer;
+  animPlaying?: boolean;
   /** Firma del objeto ya subido, para no rehacer nada si no cambio. */
   revision: string;
 }
@@ -106,6 +111,8 @@ export const objectRevision = (o: Object3D): string => {
   const t = o.transform;
   return [
     o.kind,
+    o.modelId ?? "",
+    o.animPlaying === false ? 0 : 1,
     o.color,
     o.opacity,
     o.roughness,
@@ -120,6 +127,34 @@ export const objectRevision = (o: Object3D): string => {
 };
 
 export const createObjectEntry = (o: Object3D): ObjectEntry => {
+  if (o.kind === "model") {
+    const group = new THREE.Group();
+    group.frustumCulled = false;
+    group.matrixAutoUpdate = false;
+    const asset = getLoadedModel(o.modelId);
+    let mixer: THREE.AnimationMixer | undefined;
+    if (asset) {
+      group.add(asset.root);
+      if (asset.clips.length > 0) {
+        mixer = new THREE.AnimationMixer(asset.root);
+        for (const clip of asset.clips) {
+          const action = mixer.clipAction(clip);
+          action.play();
+        }
+      }
+    }
+    applyObject(group, null, o);
+    return {
+      mesh: group,
+      geometry: null,
+      material: null,
+      kind: o.kind,
+      modelId: o.modelId,
+      mixer,
+      animPlaying: o.animPlaying !== false,
+      revision: objectRevision(o),
+    };
+  }
   const geometry = buildGeometry(o.kind);
   const material = createObjectMaterial(o);
   const mesh = new THREE.Mesh(geometry, material);
@@ -135,26 +170,30 @@ export const createObjectEntry = (o: Object3D): ObjectEntry => {
 
 /** Pone al dia la malla con el objeto (matriz, material, visibilidad). */
 export const applyObject = (
-  mesh: THREE.Mesh,
-  material: THREE.MeshStandardMaterial,
+  mesh: THREE.Object3D,
+  material: THREE.MeshStandardMaterial | null,
   o: Object3D,
 ): void => {
   composeMatrix(o.transform, mesh.matrix);
   // El material es nativo de three: necesita la matriz de mundo poblada para que
   // la iluminacion y las sombras usen la posicion y la normal correctas.
   mesh.matrixWorld.copy(mesh.matrix);
-  material.color.set(o.color);
-  material.roughness = o.roughness;
-  material.metalness = o.metalness;
-  material.emissive.set(o.emissive);
-  material.emissiveIntensity = o.emissiveIntensity;
-  applyMaterialOpacity(material, o.opacity);
+  mesh.updateMatrixWorld(true);
+  if (material) {
+    material.color.set(o.color);
+    material.roughness = o.roughness;
+    material.metalness = o.metalness;
+    material.emissive.set(o.emissive);
+    material.emissiveIntensity = o.emissiveIntensity;
+    applyMaterialOpacity(material, o.opacity);
+  }
   mesh.visible = !o.hidden;
 };
 
 export const disposeObjectEntry = (entry: ObjectEntry): void => {
-  entry.geometry.dispose();
-  entry.material.dispose();
+  entry.mixer?.stopAllAction();
+  entry.geometry?.dispose();
+  entry.material?.dispose();
 };
 
 // Las sombras de los objetos ya no viven aqui: son sombras reales por mapa de

@@ -255,6 +255,7 @@ export class Scene3DBackend {
   private strokeReceiveStrength = 0.5;
   private width = 1;
   private height = 1;
+  private lastAnimTime = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -634,7 +635,27 @@ export class Scene3DBackend {
       }
     }
 
+    // Animaciones de modelos importados (FBX / GLB / GLTF)
+    let anyAnim = false;
+    const now = performance.now();
+    const dt = this.lastAnimTime > 0 ? Math.min(0.05, (now - this.lastAnimTime) / 1000) : 1 / 60;
+    for (const entry of this.objectEntries.values()) {
+      if (entry.mixer && entry.animPlaying !== false && entry.mesh.visible) {
+        entry.mixer.update(dt);
+        anyAnim = true;
+      }
+    }
+    this.lastAnimTime = anyAnim ? now : 0;
+
     renderer.render(this.scene, this.dummy);
+  }
+
+  /** ¿Hay modelos 3D con clips de animación activos reproduciéndose? */
+  hasAnimations(): boolean {
+    for (const entry of this.objectEntries.values()) {
+      if (entry.mixer && entry.animPlaying !== false && entry.mesh.visible) return true;
+    }
+    return false;
   }
 
   /**
@@ -722,9 +743,9 @@ export class Scene3DBackend {
       live.add(o.id);
 
       let entry = this.objectEntries.get(o.id);
-      // Cambiar de primitiva (cubo a esfera) es otra geometria: se rehace. Lo
+      // Cambiar de primitiva (cubo a esfera) o de modelo es otra geometria: se rehace. Lo
       // demas -mover, color, opacidad- se actualiza en sitio.
-      if (entry && entry.kind !== o.kind) {
+      if (entry && (entry.kind !== o.kind || entry.modelId !== o.modelId)) {
         this.destroyObjectEntry(entry);
         this.objectEntries.delete(o.id);
         entry = undefined;
@@ -735,14 +756,17 @@ export class Scene3DBackend {
         this.objectEntries.set(o.id, entry);
       } else if (entry.revision !== objectRevision(o)) {
         applyObject(entry.mesh, entry.material, o);
+        entry.animPlaying = o.animPlaying !== false;
         entry.revision = objectRevision(o);
       }
       // La opacidad de la capa multiplica a la del objeto: ocultar a medias una
       // capa atenua todo lo suyo, objetos incluidos.
-      const op = o.opacity * paint.opacity;
-      entry.material.opacity = op;
-      entry.material.transparent = op < 0.999;
-      entry.material.depthWrite = !entry.material.transparent;
+      if (entry.material) {
+        const op = o.opacity * paint.opacity;
+        entry.material.opacity = op;
+        entry.material.transparent = op < 0.999;
+        entry.material.depthWrite = !entry.material.transparent;
+      }
       // Muy por debajo de trazos y manchas: el andamio va al fondo de su capa.
       entry.mesh.renderOrder = paint.order * FILL_ORDER_STEP - 1;
     }
@@ -1002,7 +1026,7 @@ export class Scene3DBackend {
 
     const rc = new THREE.Raycaster();
     rc.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.dummy);
-    const hits = rc.intersectObjects(meshes, false);
+    const hits = rc.intersectObjects(meshes, true);
     if (hits.length === 0) return null;
 
     const hit = hits[0]!;

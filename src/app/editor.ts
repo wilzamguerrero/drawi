@@ -65,7 +65,8 @@ import { makeLight, studioLight, type Light3D } from "../scene3d/lights";
 import { DEFAULT_CAMERA_3D } from "../scene3d/camera3d";
 import type { SnapSettings } from "../scene3d/snap";
 import type { PlacementSettings } from "../scene3d/placement";
-import type { PrimitiveKind, Object3D } from "../scene3d/objects";
+import { makeObject, type PrimitiveKind, type Object3D } from "../scene3d/objects";
+import { loadModelFile, SUPPORTED_MODEL_ACCEPT } from "../scene3d/model-loader";
 
 /** Operacion activa de la herramienta Materia. */
 export type MatterOp = "move" | "rotate" | "scale" | "pivot";
@@ -557,8 +558,14 @@ export class Editor {
         selectedObject: () => this.selectedObject3dId,
         selectObject: (id) => this.selectObject3D(id),
         setGizmoMode: (m) => this.setScene3D({ gizmo: m }),
+        setTool3D: (t) => {
+          this.setScene3D({ tool: t });
+          if (t !== "object") this.selectObject3D(null);
+        },
+        importModel3D: () => this.openImportModel3DDialog(),
         setDrawPlane: (p) => this.setScene3D({ drawPlane: p }),
         setPlacementMode: (mode) => this.setSpacePlacement({ mode }),
+        setSurfaceOffset: (surfaceOffset) => this.setSpacePlacement({ surfaceOffset }),
         setGridEnabled: (on) => this.setScene3D({ grid: { ...this.scene3dSettings.grid, enabled: on } }),
         setSnapSource: (src) => this.setSpaceSnap({ source: src }),
         setOrigin: (patch) => this.setSpaceOrigin(patch),
@@ -722,6 +729,60 @@ export class Editor {
     if (!this.mode3d) this.setMode3D(true);
     if (this.scene3dSettings.tool !== "object") this.setScene3D({ tool: "object" });
     vp.insertPrimitive(kind);
+  }
+
+  /** Abre el selector nativo para importar modelos 3D (GLB, GLTF, FBX, OBJ, PLY, USDZ). */
+  openImportModel3DDialog(): void {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = SUPPORTED_MODEL_ACCEPT;
+    inp.multiple = true;
+    inp.onchange = () => {
+      const files = inp.files ? [...inp.files] : [];
+      for (const f of files) void this.importModel3DFile(f);
+    };
+    inp.click();
+  }
+
+  /** Importa un archivo 3D (GLB, GLTF, FBX con animación, OBJ, PLY, USDZ) a la escena. */
+  async importModel3DFile(file: File): Promise<void> {
+    const vp = this.viewport3d;
+    if (!vp) {
+      this.status("El espacio 3D necesita WebGL2");
+      return;
+    }
+    this.status(`Importando modelo 3D: ${file.name}…`);
+    try {
+      const asset = await loadModelFile(file);
+      if (!this.mode3d) this.setMode3D(true);
+      const layer = this.doc.scene3dLayers[0] ?? this.doc.addScene3DLayer();
+      this.doc.setActiveLayer(layer.id);
+      const before = this.doc.snapshot();
+      const orig = this.scene3dSettings.origin;
+      const pos = orig.enabled
+        ? { ...orig.transform.position }
+        : { x: vp.camera.px, y: 0, z: vp.camera.pz };
+      const rot = orig.enabled ? { ...orig.transform.rotation } : { x: 0, y: 0, z: 0 };
+      const obj = makeObject("model", uid(), layer.id, {
+        name: asset.name,
+        modelId: asset.id,
+        animPlaying: asset.clips.length > 0,
+        transform: {
+          position: pos,
+          rotation: rot,
+          scale: { x: 1, y: 1, z: 1 },
+        },
+      });
+      this.doc.addObject3D(obj);
+      this.selectedObject3dId = obj.id;
+      this.setScene3D({ tool: "object" });
+      this.history.record(`Importar 3D: ${asset.name}`, before);
+      const animNote = asset.clips.length > 0 ? ` (${asset.clips.length} anim.)` : "";
+      this.afterHistory(`Modelo 3D importado: ${asset.name}${animNote}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.status(`Error al importar 3D: ${msg}`);
+    }
   }
 
   /**
