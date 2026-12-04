@@ -28,6 +28,7 @@ import { PantoneWheel } from "./pantone-wheel";
 import { Panels } from "./panels";
 import { SideDock } from "./side-dock";
 import { AiAssistant } from "./ai-assistant";
+import { CollabPanel } from "./collab-panel";
 import { isSupportedModelFile } from "../scene3d/model-loader";
 
 /**
@@ -54,6 +55,7 @@ export class App {
   private panels: Panels;
   private sideDock: SideDock;
   private aiAssistant: AiAssistant;
+  private collab: CollabPanel;
   private diagnostics: Diagnostics;
   private brushAdvanced: BrushAdvancedPanel;
   private busy: Busy;
@@ -122,6 +124,7 @@ export class App {
     // consola como `window.__drawiDiag` y `window.__drawiPerf`.
     this.diagnostics = new Diagnostics(this.editor);
     this.aiAssistant = new AiAssistant(this.editor);
+    this.collab = new CollabPanel(this.editor, this.stage);
     (window as unknown as { __drawiDiag: Diagnostics }).__drawiDiag = this.diagnostics;
     (window as unknown as { __drawiPerf: Diagnostics }).__drawiPerf = this.diagnostics;
     // También el editor crudo, para volcar el estado del campo desde consola.
@@ -170,7 +173,13 @@ export class App {
     // legibilidad sobre cualquier fondo la da mix-blend-mode: difference en el
     // CSS (invierte cada píxel del texto contra el color del lienzo debajo);
     // por eso .chrome no lleva z-index, para no aislar el HUD del lienzo.
-    const hud = el("div", { class: "hud" }, [this.topBar.el, this.statusBar.el, this.statusBar.pinEl, this.topBar.helpBtn]);
+    const hud = el("div", { class: "hud" }, [
+      this.topBar.el,
+      this.collab.triggerBtn,
+      this.statusBar.el,
+      this.statusBar.pinEl,
+      this.topBar.helpBtn,
+    ]);
     this.chrome = el("div", { class: "chrome" }, [hud]);
     root.appendChild(this.pantone.el);
 
@@ -193,6 +202,8 @@ export class App {
     root.appendChild(this.aiAssistant.fxLayerEl);
     root.appendChild(this.aiAssistant.launcherEl);
     root.appendChild(this.aiAssistant.panelEl);
+    root.appendChild(this.collab.fxLayerEl);
+    root.appendChild(this.collab.panelEl);
 
     this.editor.events.on("state", (s) => this.queue(s));
     this.editor.events.on("status", (m) => this.statusBar.setMessage(m));
@@ -637,6 +648,7 @@ export class App {
     this.radialChips.dispose();
     this.pantone.dispose();
     this.aiAssistant.dispose();
+    this.collab.dispose();
     this.panels.dispose();
     this.editor.dispose();
   }

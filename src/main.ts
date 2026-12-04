@@ -9,6 +9,7 @@ import "./styles-busy.css";
 import "./styles-diagnostics.css";
 import "./styles-brush-advanced.css";
 import "./styles-ai.css";
+import "./styles-collab.css";
 import "./styles-pwa.css";
 import { App } from "./ui/app";
 import { startFavicon } from "./ui/favicon";

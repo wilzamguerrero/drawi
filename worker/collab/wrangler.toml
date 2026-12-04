@@ -1,0 +1,16 @@
+name = "drawi-collab"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[durable_objects]
+bindings = [
+  { name = "DRAWING_ROOM", class_name = "DrawingRoom" }
+]
+
+# CRÍTICO para el Plan Gratuito de Cloudflare (sin tarjeta de crédito):
+# Usar SIEMPRE `new_sqlite_classes` y NUNCA `new_classes`.
+# Aunque la clase usa backend SQLite para calificar al Free Tier, NO guardamos
+# nada en disco: funciona 100% como relay en memoria RAM con WebSocket Hibernation.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DrawingRoom"]

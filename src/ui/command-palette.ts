@@ -1181,6 +1181,25 @@ export class CommandPalette {
     else if (cmd.radialPath) this.ports.spawnChip(cmd.radialPath, cmd.id);
   }
 
+  /**
+   * Comprueba si algún comando condicional apareció o desapareció (ej. al subir
+   * `Puentes > 0` en Materia para revelar Forma del puente / Hilos / Conexión /
+   * Difuminar por alcance, o al cambiar modos en Pincel / 3D) y refresca en vivo.
+   */
+  private syncIfCommandsChanged(): void {
+    const next = buildCommands(this.editor, this.editor.state, this.hooks);
+    if (next.length !== this.commands.length) {
+      this.refreshLive();
+      return;
+    }
+    for (let i = 0; i < next.length; i++) {
+      if (next[i]!.id !== this.commands[i]!.id) {
+        this.refreshLive();
+        return;
+      }
+    }
+  }
+
   private renderEdit(cmd: Command, row: HTMLElement): HTMLElement | null {
     const e = cmd.edit;
     if (!e || cmd.disabled) return null;
@@ -1208,6 +1227,7 @@ export class CommandPalette {
       e.set(!e.get());
       sync();
       if (CONTEXT_SWITCH_IDS.has(cmdId)) this.refreshLive();
+      else this.syncIfCommandsChanged();
     });
     return pill;
   }
@@ -1247,6 +1267,7 @@ export class CommandPalette {
     const bump = (dir: number): void => {
       e.set(clamp(e.get() + dir * e.step));
       sync();
+      this.syncIfCommandsChanged();
     };
     sync();
 
@@ -1260,6 +1281,7 @@ export class CommandPalette {
       dec.toggleAttribute("disabled", v <= e.min);
       inc.toggleAttribute("disabled", v >= e.max);
     });
+    range.addEventListener("change", () => this.syncIfCommandsChanged());
 
     const wrap = el("span", { class: "cmd-edit cmd-num" }, [dec, range, readout, inc]);
     wrap.addEventListener("pointerdown", (ev) => ev.stopPropagation());
@@ -1281,6 +1303,7 @@ export class CommandPalette {
       const i = e.options.findIndex((o) => o.value === e.get());
       e.set(e.options[(i + 1) % e.options.length].value);
       sync();
+      this.syncIfCommandsChanged();
     });
     return chip;
   }
