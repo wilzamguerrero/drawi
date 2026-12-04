@@ -33,17 +33,40 @@ import {
 import { FLOOR_Y } from "./snap";
 import { normalize3, set3, v3, type V3 } from "./vec3";
 
-export type DrawPlaneKind = "view" | "front" | "side" | "top" | "cursor";
+export type DrawPlaneKind = "view" | "top" | "wall" | "front" | "side" | "cursor" | "origin";
 
 export const DRAW_PLANE_LABELS: Record<DrawPlaneKind, string> = {
   view: "Hacia la cámara",
+  top: "Suelo (X-Z)",
+  wall: "Vertical (desde suelo)",
   front: "Frente (X-Y)",
   side: "Lado (Z-Y)",
-  top: "Planta (X-Z)",
   cursor: "Ancla",
+  origin: "Origen 3D",
 };
 
-export const DRAW_PLANE_ORDER: DrawPlaneKind[] = ["view", "front", "side", "top", "cursor"];
+export const DRAW_PLANE_ORDER: DrawPlaneKind[] = ["view", "top", "wall", "front", "side", "origin", "cursor"];
+
+/** Rota un vector por ángulos de Euler XYZ (radianes), mismo orden que Three.js. */
+export function rotateEulerXYZ(v: V3, rot: V3): V3 {
+  const cx = Math.cos(rot.x), sx = Math.sin(rot.x);
+  const cy = Math.cos(rot.y), sy = Math.sin(rot.y);
+  const cz = Math.cos(rot.z), sz = Math.sin(rot.z);
+  // Rx
+  const y1 = v.y * cx - v.z * sx;
+  const z1 = v.y * sx + v.z * cx;
+  const x1 = v.x;
+  // Ry
+  const x2 = x1 * cy + z1 * sy;
+  const z2 = -x1 * sy + z1 * cy;
+  const y2 = y1;
+  // Rz
+  return {
+    x: x2 * cz - y2 * sz,
+    y: x2 * sz + y2 * cz,
+    z: z2,
+  };
+}
 
 /** Un plano: un punto por el que pasa y su normal unitaria. */
 export interface Plane {
@@ -66,17 +89,47 @@ export interface Plane {
 export const drawPlane = (
   kind: DrawPlaneKind,
   cam: Camera3DState = DEFAULT_CAMERA_3D,
-  opts: { depth?: number; anchor?: V3 | null } = {},
+  opts: {
+    depth?: number;
+    anchor?: V3 | null;
+    origin?: { position: V3; rotation: V3; axis?: "xy" | "xz" | "zy" } | null;
+  } = {},
 ): Plane => {
   const depth = opts.depth ?? 0;
 
   switch (kind) {
     case "front":
-      return { point: v3(0, 0, 0), normal: v3(0, 0, 1) };
+      return { point: v3(0, 0, depth), normal: v3(0, 0, 1) };
     case "side":
-      return { point: v3(0, 0, 0), normal: v3(1, 0, 0) };
+      return { point: v3(depth, 0, 0), normal: v3(1, 0, 0) };
     case "top":
-      return { point: v3(0, FLOOR_Y, 0), normal: v3(0, 1, 0) };
+      return { point: v3(0, FLOOR_Y + depth, 0), normal: v3(0, 1, 0) };
+    case "wall": {
+      // Plano completamente vertical (Y hacia arriba) levantado desde la rejilla
+      // del suelo y encarado horizontalmente hacia la cámara.
+      const f = forwardOf(cam, v3());
+      const hl = Math.hypot(f.x, f.z);
+      const hx = hl > 1e-4 ? f.x / hl : 0;
+      const hz = hl > 1e-4 ? f.z / hl : -1;
+      const base = opts.origin?.position ?? v3(cam.px, FLOOR_Y, cam.pz);
+      return {
+        point: v3(base.x + hx * depth, FLOOR_Y, base.z + hz * depth),
+        normal: v3(-hx, 0, -hz),
+      };
+    }
+    case "origin": {
+      // Plano anclado al Origen 3D (posición + rotación Euler XYZ + eje local XY/XZ/ZY).
+      const pos = opts.origin?.position ?? v3(0, FLOOR_Y, 0);
+      const rot = opts.origin?.rotation ?? v3(0, 0, 0);
+      const axis = opts.origin?.axis ?? "xy";
+      const localNormal = axis === "xz" ? v3(0, 1, 0) : axis === "zy" ? v3(1, 0, 0) : v3(0, 0, 1);
+      const n = v3();
+      normalize3(rotateEulerXYZ(localNormal, rot), n);
+      return {
+        point: v3(pos.x + n.x * depth, pos.y + n.y * depth, pos.z + n.z * depth),
+        normal: n,
+      };
+    }
     case "cursor": {
       // Pasa por el ancla y mira a la camara: dibujar a la altura del punto que se
       // ha marcado, con la orientacion comoda de la vista.
@@ -171,4 +224,5 @@ export const planeNormalFor = (
   kind: DrawPlaneKind,
   cam: Camera3DState,
   anchor: V3 | null = null,
-): V3 => drawPlane(kind, cam, { anchor }).normal;
+  origin: { position: V3; rotation: V3; axis?: "xy" | "xz" | "zy" } | null = null,
+): V3 => drawPlane(kind, cam, { anchor, origin }).normal;

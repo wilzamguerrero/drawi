@@ -73,7 +73,7 @@ import {
   FLOOR_Y,
   type SnapAxis,
 } from "../scene3d/snap";
-import { drawPlane, planeNormalFor, planePoint, screenRay } from "../scene3d/drawplane";
+import { drawPlane, planeNormalFor, planePoint, rotateEulerXYZ, screenRay } from "../scene3d/drawplane";
 import polygonClipping from "polygon-clipping";
 import { alongRay, placedPlanePoint, strokeDepthAt } from "../scene3d/placement";
 import {
@@ -384,6 +384,10 @@ type Gesture =
       /** Lo que se guardo al agarrar el eje, para medir el arrastre contra ello. */
       grab: GizmoGrab;
     }
+  | {
+      kind: "origin-gizmo";
+      grab: GizmoGrab;
+    }
   | null;
 
 /** Rejilla de profundidad, en unidades de mundo. */
@@ -425,6 +429,14 @@ export interface Viewport3DHost {
   selectObject(id: string | null): void;
   /** Cambia el modo del gizmo (W/E/R desde el teclado del visor). */
   setGizmoMode(mode: GizmoMode): void;
+  /** Cambia el plano de dibujo 3D desde la barra flotante de profundidad. */
+  setDrawPlane?(plane: import("../scene3d/drawplane").DrawPlaneKind): void;
+  /** Muestra u oculta la rejilla del suelo desde la barra flotante 3D. */
+  setGridEnabled?(on: boolean): void;
+  /** Activa o desactiva el imán a la rejilla desde la barra flotante 3D. */
+  setSnapSource?(src: import("../scene3d/snap").SnapSource): void;
+  /** Actualiza el Origen 3D (posición, rotación, escala, edición, mover trazos). */
+  setOrigin?(patch: Partial<import("../scene3d/tools3d").Origin3DSettings>): void;
   /** Borra el objeto seleccionado (Supr desde el visor). */
   deleteObject(): void;
   /** Avisa al editor de algo que el usuario debe leer. */
@@ -525,6 +537,33 @@ export class Viewport3D {
   private disposers: Array<() => void> = [];
   /** Barra flotante de modos del gizmo (estilo ZBrush), sobre el objeto. */
   private readonly gizmoBar: HTMLElement;
+  /** Sonda visual de profundidad sobre la rejilla (plomada 3D + cruz en suelo). */
+  private readonly depthGuide: SVGSVGElement;
+  private readonly guidePlumb: SVGLineElement;
+  private readonly guideCrossX: SVGLineElement;
+  private readonly guideCrossZ: SVGLineElement;
+  private readonly guideFloorDot: SVGCircleElement;
+  private readonly guideCursorRing: SVGCircleElement;
+  private readonly guideText: SVGTextElement;
+  /** Marcador visual del Origen 3D (plano local + ejes X/Y/Z rotados + pivote naranja). */
+  private readonly originGroup: SVGGElement;
+  private readonly originPlanePoly: SVGPolygonElement;
+  private readonly originAxisX: SVGLineElement;
+  private readonly originAxisY: SVGLineElement;
+  private readonly originAxisZ: SVGLineElement;
+  private readonly originDot: SVGCircleElement;
+  /** Barra flotante compacta e iconográfica de plano de dibujo, Origen 3D y rejilla. */
+  private readonly planeBar: HTMLElement;
+  private planeBtns = new Map<import("../scene3d/drawplane").DrawPlaneKind, HTMLButtonElement>();
+  private axisGroup!: HTMLElement;
+  private axisBtns = new Map<import("../scene3d/tools3d").OriginPlaneAxis, HTMLButtonElement>();
+  private depthValEl!: HTMLButtonElement;
+  private editOriginBtn!: HTMLButtonElement;
+  private resetOriginWrap!: HTMLElement;
+  private resetOriginMenu!: HTMLElement;
+  private snapGridBtn!: HTMLButtonElement;
+  private gridVisBtn!: HTMLButtonElement;
+  private lastHoverClient: { x: number; y: number } | null = null;
 
   constructor(host: HTMLElement, api: Viewport3DHost) {
     this.api = api;
@@ -533,13 +572,547 @@ export class Viewport3D {
     this.canvas.className = "layer layer-3d";
     host.appendChild(this.canvas);
 
+    const g = this.buildDepthGuide();
+    this.depthGuide = g.svg;
+    this.guidePlumb = g.plumb;
+    this.guideCrossX = g.crossX;
+    this.guideCrossZ = g.crossZ;
+    this.guideFloorDot = g.floorDot;
+    this.guideCursorRing = g.cursorRing;
+    this.guideText = g.text;
+    this.originGroup = g.originGroup;
+    this.originPlanePoly = g.originPlanePoly;
+    this.originAxisX = g.originAxisX;
+    this.originAxisY = g.originAxisY;
+    this.originAxisZ = g.originAxisZ;
+    this.originDot = g.originDot;
+    host.appendChild(this.depthGuide);
+
     this.gizmoBar = this.buildGizmoBar();
     host.appendChild(this.gizmoBar);
+
+    this.planeBar = this.buildPlaneBar();
+    host.appendChild(this.planeBar);
 
     this.backend = new Scene3DBackend(this.canvas);
 
     this.attach(host);
     this.setActive(false);
+  }
+
+  /** Sonda vectorial de profundidad 3D: proyecta el punto de dibujo y su pie en la rejilla. */
+  private buildDepthGuide(): {
+    svg: SVGSVGElement;
+    plumb: SVGLineElement;
+    crossX: SVGLineElement;
+    crossZ: SVGLineElement;
+    floorDot: SVGCircleElement;
+    cursorRing: SVGCircleElement;
+    text: SVGTextElement;
+    originGroup: SVGGElement;
+    originPlanePoly: SVGPolygonElement;
+    originAxisX: SVGLineElement;
+    originAxisY: SVGLineElement;
+    originAxisZ: SVGLineElement;
+    originDot: SVGCircleElement;
+  } {
+    const NS = "http://www.w3.org/2000/svg";
+    const mk = <K extends keyof SVGElementTagNameMap>(tag: K, cls: string): SVGElementTagNameMap[K] => {
+      const n = document.createElementNS(NS, tag);
+      n.setAttribute("class", cls);
+      return n;
+    };
+    const svg = mk("svg", "v3d-depth-guide");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.display = "none";
+
+    const plumb = mk("line", "v3d-guide-plumb");
+    const crossX = mk("line", "v3d-guide-cross");
+    const crossZ = mk("line", "v3d-guide-cross");
+    const floorDot = mk("circle", "v3d-guide-floor-dot");
+    floorDot.setAttribute("r", "3");
+    const cursorRing = mk("circle", "v3d-guide-ring");
+    cursorRing.setAttribute("r", "5.5");
+    const text = mk("text", "v3d-guide-label");
+
+    const originGroup = mk("g", "v3d-origin-marker");
+    originGroup.style.display = "none";
+    const originPlanePoly = mk("polygon", "v3d-origin-plane");
+    const originAxisX = mk("line", "v3d-origin-x");
+    const originAxisY = mk("line", "v3d-origin-y");
+    const originAxisZ = mk("line", "v3d-origin-z");
+    const originDot = mk("circle", "v3d-origin-dot");
+    originDot.setAttribute("r", "5");
+    originGroup.append(originPlanePoly, originAxisX, originAxisY, originAxisZ, originDot);
+
+    svg.append(originGroup, crossX, crossZ, floorDot, plumb, cursorRing, text);
+    return {
+      svg,
+      plumb,
+      crossX,
+      crossZ,
+      floorDot,
+      cursorRing,
+      text,
+      originGroup,
+      originPlanePoly,
+      originAxisX,
+      originAxisY,
+      originAxisZ,
+      originDot,
+    };
+  }
+
+  /** Barra flotante compacta e iconográfica de plano de dibujo, Origen 3D y rejilla. */
+  private buildPlaneBar(): HTMLElement {
+    const bar = document.createElement("div");
+    bar.className = "v3d-plane-bar";
+    bar.style.display = "none";
+
+    const planes: Array<{
+      id: import("../scene3d/drawplane").DrawPlaneKind;
+      ico: string;
+      label: string;
+      title: string;
+    }> = [
+      { id: "view", ico: "eye", label: "Vista", title: "Plano mirando a la cámara" },
+      { id: "top", ico: "layers", label: "Suelo", title: "Dibujar acostado sobre la rejilla del suelo (X-Z)" },
+      { id: "wall", ico: "alignCenter", label: "Vertical", title: "Dibujar hacia arriba (Y) de pie sobre la rejilla" },
+      { id: "origin", ico: "compass", label: "Origen", title: "Dibujar alineado al Origen 3D (posición, rotación y plano local XY/XZ/ZY)" },
+    ];
+
+    const stop = (e: Event): void => {
+      e.stopPropagation();
+      e.preventDefault();
+    };
+
+    for (const p of planes) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "v3d-pbtn v3d-pchip";
+      b.innerHTML = `${icon(p.ico)}<span>${p.label}</span>`;
+      b.title = p.title;
+      b.addEventListener("pointerdown", (e) => {
+        stop(e);
+        if (p.id === "origin" && !this.api.settings().origin.enabled) {
+          this.api.setOrigin?.({
+            enabled: true,
+            transform: {
+              position: { x: this.camera.px, y: FLOOR_Y, z: this.camera.pz },
+              rotation: { x: 0, y: 0, z: 0 },
+              scale: { x: 1, y: 1, z: 1 },
+            },
+          });
+        }
+        this.api.setDrawPlane?.(p.id);
+        this.dirty = true;
+        this.syncPlaneBar();
+      });
+      this.planeBtns.set(p.id, b);
+      bar.appendChild(b);
+    }
+
+    // Selector de plano local del Origen (XY / XZ / ZY)
+    this.axisGroup = document.createElement("div");
+    this.axisGroup.className = "v3d-axis-group";
+    const axes: Array<{ id: import("../scene3d/tools3d").OriginPlaneAxis; label: string; title: string }> = [
+      { id: "xy", label: "XY", title: "Plano frontal local del Origen (ejes X-Y)" },
+      { id: "xz", label: "XZ", title: "Plano horizontal local del Origen (ejes X-Z)" },
+      { id: "zy", label: "ZY", title: "Plano lateral local del Origen (ejes Z-Y)" },
+    ];
+    for (const ax of axes) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "v3d-pbtn v3d-paxis";
+      b.textContent = ax.label;
+      b.title = ax.title;
+      b.addEventListener("pointerdown", (e) => {
+        stop(e);
+        this.api.setOrigin?.({ axis: ax.id, enabled: true });
+        if (this.api.settings().drawPlane !== "origin") this.api.setDrawPlane?.("origin");
+        this.dirty = true;
+        this.syncPlaneBar();
+      });
+      this.axisBtns.set(ax.id, b);
+      this.axisGroup.appendChild(b);
+    }
+    bar.appendChild(this.axisGroup);
+
+    const sep1 = document.createElement("span");
+    sep1.className = "v3d-psep";
+    bar.appendChild(sep1);
+
+    // Editar pivote (Gizmo Mover W / Rotar E) + botón Restablecer con menú selectivo
+    this.editOriginBtn = document.createElement("button");
+    this.editOriginBtn.type = "button";
+    this.editOriginBtn.className = "v3d-pbtn v3d-pico";
+    this.editOriginBtn.innerHTML = icon("move");
+    this.editOriginBtn.title = "Mover / Rotar Origen 3D (W Mover · E Rotar · clic en vacío reubica el punto)";
+    this.editOriginBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      const cur = this.api.settings().origin;
+      const nextEdit = !cur.editing;
+      if (nextEdit) {
+        // Si el gizmo estaba en escala, pasamos a mover (el pivote usa posición y rotación).
+        if (this.api.settings().gizmo === "scale") this.api.setGizmoMode("move");
+        if (!cur.enabled) {
+          this.api.setOrigin?.({
+            enabled: true,
+            editing: true,
+            transform: {
+              position: { x: this.camera.px, y: FLOOR_Y, z: this.camera.pz },
+              rotation: { x: 0, y: 0, z: 0 },
+              scale: { x: 1, y: 1, z: 1 },
+            },
+          });
+        } else {
+          this.api.setOrigin?.({ editing: true, enabled: true });
+        }
+      } else {
+        this.api.setOrigin?.({ editing: false });
+      }
+      this.dirty = true;
+      this.syncPlaneBar();
+    });
+
+    this.resetOriginWrap = document.createElement("div");
+    this.resetOriginWrap.className = "v3d-reset-wrap";
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "v3d-pbtn v3d-pico";
+    resetBtn.innerHTML = icon("rotate");
+    resetBtn.title = "Restablecer Origen 3D (elegir Posición, Rotación o Todo)";
+
+    this.resetOriginMenu = document.createElement("div");
+    this.resetOriginMenu.className = "v3d-reset-menu";
+    this.resetOriginMenu.style.display = "none";
+
+    const addResetItem = (label: string, onPick: () => void): void => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "v3d-reset-item";
+      item.textContent = label;
+      item.addEventListener("pointerdown", (e) => {
+        stop(e);
+        onPick();
+        this.resetOriginMenu.style.display = "none";
+        this.dirty = true;
+        this.syncPlaneBar();
+      });
+      this.resetOriginMenu.appendChild(item);
+    };
+    addResetItem("Posición (0,0,0)", () => {
+      const cur = this.api.settings().origin.transform;
+      this.api.setOrigin?.({
+        transform: { position: { x: 0, y: 0, z: 0 }, rotation: { ...cur.rotation }, scale: { ...cur.scale } },
+      });
+      this.api.status("Posición del Origen restablecida");
+    });
+    addResetItem("Rotación (0°)", () => {
+      const cur = this.api.settings().origin.transform;
+      this.api.setOrigin?.({
+        transform: { position: { ...cur.position }, rotation: { x: 0, y: 0, z: 0 }, scale: { ...cur.scale } },
+      });
+      this.api.status("Rotación del Origen restablecida");
+    });
+    addResetItem("Todo (Pos + Rot + Nivel)", () => {
+      this.api.setOrigin?.({
+        transform: {
+          position: { x: 0, y: 0, z: 0 },
+          rotation: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+      });
+      this.resetDepth();
+      this.api.status("Origen 3D restablecido por completo");
+    });
+
+    resetBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      const open = this.resetOriginMenu.style.display !== "none";
+      this.resetOriginMenu.style.display = open ? "none" : "flex";
+    });
+
+    this.resetOriginWrap.append(resetBtn, this.resetOriginMenu);
+    bar.append(this.editOriginBtn, this.resetOriginWrap);
+
+    const sep2 = document.createElement("span");
+    sep2.className = "v3d-psep";
+    bar.appendChild(sep2);
+
+    const decBtn = document.createElement("button");
+    decBtn.type = "button";
+    decBtn.className = "v3d-pbtn v3d-pico";
+    decBtn.title = "Acercar / bajar plano ([ o Alt+Rueda)";
+    decBtn.innerHTML = icon("minus");
+    decBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      this.adjustDepth(-1);
+    });
+
+    this.depthValEl = document.createElement("button");
+    this.depthValEl.type = "button";
+    this.depthValEl.className = "v3d-pbtn v3d-pdepth";
+    this.depthValEl.title = "Profundidad del plano ([ / ] o Alt+Rueda) · clic para volver a 0";
+    this.depthValEl.textContent = "0";
+    this.depthValEl.addEventListener("pointerdown", (e) => {
+      stop(e);
+      this.resetDepth();
+      this.refreshState();
+    });
+
+    const incBtn = document.createElement("button");
+    incBtn.type = "button";
+    incBtn.className = "v3d-pbtn v3d-pico";
+    incBtn.title = "Alejar / subir plano (] o Alt+Rueda)";
+    incBtn.innerHTML = icon("plus");
+    incBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      this.adjustDepth(1);
+    });
+
+    bar.append(decBtn, this.depthValEl, incBtn);
+
+    const sep3 = document.createElement("span");
+    sep3.className = "v3d-psep";
+    bar.appendChild(sep3);
+
+    this.snapGridBtn = document.createElement("button");
+    this.snapGridBtn.type = "button";
+    this.snapGridBtn.className = "v3d-pbtn v3d-pico";
+    this.snapGridBtn.innerHTML = icon("spark");
+    this.snapGridBtn.title = "Imantar el inicio del trazo a los cruces de la rejilla";
+    this.snapGridBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      const cur = this.api.settings().snap.source;
+      this.api.setSnapSource?.(cur === "grid" ? "off" : "grid");
+      this.dirty = true;
+      this.syncPlaneBar();
+    });
+
+    this.gridVisBtn = document.createElement("button");
+    this.gridVisBtn.type = "button";
+    this.gridVisBtn.className = "v3d-pbtn v3d-pico";
+    this.gridVisBtn.title = "Mostrar u ocultar la rejilla del suelo";
+    this.gridVisBtn.innerHTML = icon("grid");
+    this.gridVisBtn.addEventListener("pointerdown", (e) => {
+      stop(e);
+      const on = !this.api.settings().grid.enabled;
+      this.api.setGridEnabled?.(on);
+      this.dirty = true;
+      this.syncPlaneBar();
+    });
+
+    bar.append(this.snapGridBtn, this.gridVisBtn);
+    return bar;
+  }
+
+  private syncPlaneBar(): void {
+    if (!this.live) {
+      this.planeBar.style.display = "none";
+      this.resetOriginMenu.style.display = "none";
+      return;
+    }
+    this.planeBar.style.display = "flex";
+    const s = this.api.settings();
+    for (const [id, btn] of this.planeBtns) {
+      btn.classList.toggle("is-active", s.drawPlane === id);
+    }
+    const showOriginControls = s.origin.enabled || s.drawPlane === "origin";
+    this.axisGroup.style.display = showOriginControls ? "inline-flex" : "none";
+    for (const [ax, btn] of this.axisBtns) {
+      btn.classList.toggle("is-active", s.origin.axis === ax);
+    }
+    this.resetOriginWrap.style.display = showOriginControls ? "inline-flex" : "none";
+    const d = Math.round(this.depth);
+    this.depthValEl.textContent = d > 0 ? `+${d}` : String(d);
+    this.depthValEl.classList.toggle("is-active", d !== 0);
+    this.editOriginBtn.classList.toggle("is-active", s.origin.enabled && s.origin.editing);
+    this.snapGridBtn.classList.toggle("is-active", s.snap.source === "grid");
+    this.gridVisBtn.classList.toggle("is-active", s.grid.enabled);
+  }
+
+  private hideDepthGuide(): void {
+    this.guidePlumb.style.display = "none";
+    this.guideCrossX.style.display = "none";
+    this.guideCrossZ.style.display = "none";
+    this.guideFloorDot.style.display = "none";
+    this.guideCursorRing.style.display = "none";
+    this.guideText.style.display = "none";
+    if (!this.live || !this.api.settings().origin.enabled) {
+      this.originGroup.style.display = "none";
+      this.depthGuide.style.display = "none";
+    }
+  }
+
+  /** Dibuja el marcador visual del Origen 3D (pivote naranja + ejes X/Y/Z rotados). */
+  private renderOriginMarker(): void {
+    const s = this.api.settings();
+    if (!this.live || !s.origin.enabled) {
+      this.originGroup.style.display = "none";
+      return;
+    }
+    const r = this.rect();
+    if (r.width <= 0 || r.height <= 0) return;
+    const aspect = r.width / r.height;
+    const vp = viewProjection(this.camera, aspect);
+    const toScreen = (wx: number, wy: number, wz: number): { x: number; y: number } | null => {
+      const pr = projectPoint(vp, wx, wy, wz);
+      if (pr.w <= 0) return null;
+      return {
+        x: (pr.x * 0.5 + 0.5) * r.width,
+        y: (1 - (pr.y * 0.5 + 0.5)) * r.height,
+      };
+    };
+    const { position: pos, rotation: rot, scale: sc } = s.origin.transform;
+    const c = toScreen(pos.x, pos.y, pos.z);
+    if (!c) {
+      this.originGroup.style.display = "none";
+      return;
+    }
+    const avgScale = (Math.abs(sc.x) + Math.abs(sc.y) + Math.abs(sc.z)) / 3;
+    const len = Math.max(24, Math.min(120, 42 * avgScale));
+    const ax = rotateEulerXYZ(v3(len, 0, 0), rot);
+    const ay = rotateEulerXYZ(v3(0, len, 0), rot);
+    const az = rotateEulerXYZ(v3(0, 0, len), rot);
+    const sx = toScreen(pos.x + ax.x, pos.y + ax.y, pos.z + ax.z);
+    const sy = toScreen(pos.x + ay.x, pos.y + ay.y, pos.z + ay.z);
+    const sz = toScreen(pos.x + az.x, pos.y + az.y, pos.z + az.z);
+
+    this.depthGuide.style.display = "block";
+    this.depthGuide.setAttribute("viewBox", `0 0 ${r.width} ${r.height}`);
+    this.originGroup.style.display = "";
+    this.originDot.setAttribute("cx", c.x.toFixed(1));
+    this.originDot.setAttribute("cy", c.y.toFixed(1));
+
+    const setLine = (el: SVGLineElement, p: { x: number; y: number } | null): void => {
+      if (!p) {
+        el.style.display = "none";
+        return;
+      }
+      el.style.display = "";
+      el.setAttribute("x1", c.x.toFixed(1));
+      el.setAttribute("y1", c.y.toFixed(1));
+      el.setAttribute("x2", p.x.toFixed(1));
+      el.setAttribute("y2", p.y.toFixed(1));
+    };
+    setLine(this.originAxisX, sx);
+    setLine(this.originAxisY, sy);
+    setLine(this.originAxisZ, sz);
+
+    // Marco en perspectiva del plano local activo del Origen (XY / XZ / ZY)
+    const uVec = s.origin.axis === "zy" ? ay : ax;
+    const vVec = s.origin.axis === "xz" ? az : s.origin.axis === "zy" ? az : ay;
+    const c1 = toScreen(pos.x - uVec.x - vVec.x, pos.y - uVec.y - vVec.y, pos.z - uVec.z - vVec.z);
+    const c2 = toScreen(pos.x + uVec.x - vVec.x, pos.y + uVec.y - vVec.y, pos.z + uVec.z - vVec.z);
+    const c3 = toScreen(pos.x + uVec.x + vVec.x, pos.y + uVec.y + vVec.y, pos.z + uVec.z + vVec.z);
+    const c4 = toScreen(pos.x - uVec.x + vVec.x, pos.y - uVec.y + vVec.y, pos.z - uVec.z + vVec.z);
+    if (c1 && c2 && c3 && c4) {
+      this.originPlanePoly.style.display = "";
+      this.originPlanePoly.setAttribute(
+        "points",
+        `${c1.x.toFixed(1)},${c1.y.toFixed(1)} ${c2.x.toFixed(1)},${c2.y.toFixed(1)} ${c3.x.toFixed(1)},${c3.y.toFixed(1)} ${c4.x.toFixed(1)},${c4.y.toFixed(1)}`,
+      );
+    } else {
+      this.originPlanePoly.style.display = "none";
+    }
+  }
+
+  /** Proyecta el punto 3D bajo el cursor y su pie en la rejilla del suelo. */
+  private updateDepthGuide(clientX: number, clientY: number): void {
+    const s = this.api.settings();
+    if (!this.live || s.tool !== "brush" || !s.grid.enabled || this.controls.navigating) {
+      this.hideDepthGuide();
+      return;
+    }
+    const r = this.rect();
+    if (r.width <= 0 || r.height <= 0) {
+      this.hideDepthGuide();
+      return;
+    }
+    const p = this.worldPoint({ clientX, clientY } as PointerEvent);
+    if (!p) {
+      this.hideDepthGuide();
+      return;
+    }
+    const snapped = s.snap.source === "grid";
+    const step = Math.max(5, s.snap.gridStep || 50);
+    const px = snapped ? Math.round(p.x / step) * step : p.x;
+    const py = s.drawPlane === "top" ? FLOOR_Y + this.depth : p.y;
+    const pz = snapped ? Math.round(p.z / step) * step : p.z;
+
+    const aspect = r.width / r.height;
+    const vp = viewProjection(this.camera, aspect);
+    const toScreen = (wx: number, wy: number, wz: number): { x: number; y: number } | null => {
+      const pr = projectPoint(vp, wx, wy, wz);
+      if (pr.w <= 0) return null;
+      return {
+        x: (pr.x * 0.5 + 0.5) * r.width,
+        y: (1 - (pr.y * 0.5 + 0.5)) * r.height,
+      };
+    };
+
+    const sp = toScreen(px, py, pz);
+    const sf = toScreen(px, FLOOR_Y, pz);
+    if (!sp || !sf) {
+      this.hideDepthGuide();
+      return;
+    }
+
+    const half = step * 0.28;
+    const fx0 = toScreen(px - half, FLOOR_Y, pz);
+    const fx1 = toScreen(px + half, FLOOR_Y, pz);
+    const fz0 = toScreen(px, FLOOR_Y, pz - half);
+    const fz1 = toScreen(px, FLOOR_Y, pz + half);
+
+    this.depthGuide.style.display = "block";
+    this.depthGuide.setAttribute("viewBox", `0 0 ${r.width} ${r.height}`);
+    this.depthGuide.classList.toggle("is-snapped", snapped);
+
+    if (fx0 && fx1) {
+      this.guideCrossX.setAttribute("x1", fx0.x.toFixed(1));
+      this.guideCrossX.setAttribute("y1", fx0.y.toFixed(1));
+      this.guideCrossX.setAttribute("x2", fx1.x.toFixed(1));
+      this.guideCrossX.setAttribute("y2", fx1.y.toFixed(1));
+      this.guideCrossX.style.display = "";
+    } else {
+      this.guideCrossX.style.display = "none";
+    }
+    if (fz0 && fz1) {
+      this.guideCrossZ.setAttribute("x1", fz0.x.toFixed(1));
+      this.guideCrossZ.setAttribute("y1", fz0.y.toFixed(1));
+      this.guideCrossZ.setAttribute("x2", fz1.x.toFixed(1));
+      this.guideCrossZ.setAttribute("y2", fz1.y.toFixed(1));
+      this.guideCrossZ.style.display = "";
+    } else {
+      this.guideCrossZ.style.display = "none";
+    }
+
+    this.guideFloorDot.style.display = "";
+    this.guideFloorDot.setAttribute("cx", sf.x.toFixed(1));
+    this.guideFloorDot.setAttribute("cy", sf.y.toFixed(1));
+
+    const dy = py - FLOOR_Y;
+    const onFloor = Math.abs(dy) < 2;
+    if (onFloor) {
+      this.guidePlumb.style.display = "none";
+    } else {
+      this.guidePlumb.style.display = "";
+      this.guidePlumb.setAttribute("x1", sp.x.toFixed(1));
+      this.guidePlumb.setAttribute("y1", sp.y.toFixed(1));
+      this.guidePlumb.setAttribute("x2", sf.x.toFixed(1));
+      this.guidePlumb.setAttribute("y2", sf.y.toFixed(1));
+    }
+
+    this.guideCursorRing.style.display = "";
+    this.guideCursorRing.setAttribute("cx", sp.x.toFixed(1));
+    this.guideCursorRing.setAttribute("cy", sp.y.toFixed(1));
+
+    this.guideText.style.display = "";
+    const yText = onFloor ? "Suelo" : `Y ${dy > 0 ? "+" : ""}${Math.round(dy)}`;
+    this.guideText.textContent = snapped ? `${yText} · Imán` : yText;
+    this.guideText.setAttribute("x", (sf.x + 10).toFixed(1));
+    this.guideText.setAttribute("y", (sf.y - 6).toFixed(1));
   }
 
   /**
@@ -609,12 +1182,15 @@ export class Viewport3D {
       this.controls.viewportHeight = this.canvas.clientHeight || 800;
       this.resetDepth();
       this.dirty = true;
+      this.syncPlaneBar();
       this.refreshState();
     } else {
       this.saveCamera();
       this.cancelGesture();
-      // Al soltar el espacio, la barra del gizmo no se queda flotando sobre el 2D.
+      // Al soltar el espacio, la barra del gizmo y la de plano no se quedan sobre el 2D.
       this.gizmoBar.style.display = "none";
+      this.planeBar.style.display = "none";
+      this.hideDepthGuide();
     }
   }
 
@@ -729,10 +1305,14 @@ export class Viewport3D {
   /** Devuelve el estado de dibujado al plano por defecto, delante del punto de mira. */
   resetDepth(): void {
     this.depth = 0;
+    this.syncPlaneBar();
+    if (this.lastHoverClient) this.updateDepthGuide(this.lastHoverClient.x, this.lastHoverClient.y);
   }
 
   adjustDepth(steps: number): void {
     this.depth = snapDepth(this.depth + steps * DEPTH_STEP, DEPTH_STEP);
+    this.syncPlaneBar();
+    if (this.lastHoverClient) this.updateDepthGuide(this.lastHoverClient.x, this.lastHoverClient.y);
     this.refreshState();
   }
 
@@ -807,6 +1387,8 @@ export class Viewport3D {
     this.backend.drawGizmo(gd);
     // La barra flotante de modos acompaña al gizmo: encima del objeto, en pantalla.
     this.placeGizmoBar(gd);
+    this.syncPlaneBar();
+    this.renderOriginMarker();
     // La marca del anclaje solo se enseña cuando el ajuste esta puesto en el: si
     // no, seria un adorno mas en medio del dibujo.
     const s = this.api.settings().snap;
@@ -861,7 +1443,18 @@ export class Viewport3D {
    * que se agarro -no tiene sentido que el resalte salte a otro mientras se mueve-.
    */
   private gizmoDraw(): import("../render3d/backend").GizmoDraw | null {
-    if (this.api.settings().tool !== "object") return null;
+    const s = this.api.settings();
+    if (s.origin.enabled && s.origin.editing) {
+      const g = this.gesture;
+      const hover = g?.kind === "origin-gizmo" ? g.grab.axis : this.hoverAxis;
+      return {
+        center: { ...s.origin.transform.position },
+        size: this.gizmoSize(),
+        mode: s.gizmo === "scale" ? "move" : s.gizmo,
+        hover,
+      };
+    }
+    if (s.tool !== "object") return null;
     const id = this.api.selectedObject();
     if (!id) return null;
     const doc = this.api.doc();
@@ -873,7 +1466,7 @@ export class Viewport3D {
     return {
       center: { ...obj.transform.position },
       size: this.gizmoSize(),
-      mode: this.api.settings().gizmo,
+      mode: s.gizmo,
       hover,
     };
   }
@@ -949,6 +1542,8 @@ export class Viewport3D {
     this.backend.dispose();
     this.canvas.remove();
     this.gizmoBar.remove();
+    this.planeBar.remove();
+    this.depthGuide.remove();
   }
 
   // ------------------------------------------------------------- entrada
@@ -979,6 +1574,10 @@ export class Viewport3D {
     on("pointermove", (e) => this.onMove(e), { capture: true, passive: false });
     on("pointerup", (e) => this.onUp(e));
     on("pointercancel", () => this.cancelGesture());
+    on("pointerleave", () => {
+      this.lastHoverClient = null;
+      this.hideDepthGuide();
+    });
     on("wheel", (e) => this.onWheel(e), { capture: true, passive: false });
     on("contextmenu", (e) => e.preventDefault());
 
@@ -1101,7 +1700,9 @@ export class Viewport3D {
   }
 
   private onMove(e: PointerEvent): void {
+    this.lastHoverClient = { x: e.clientX, y: e.clientY };
     if (this.controls.navigating) {
+      this.hideDepthGuide();
       const r = this.rect();
       this.controls.move(e.clientX - r.left, e.clientY - r.top, this.mods(e));
       this.dirty = true;
@@ -1109,29 +1710,36 @@ export class Viewport3D {
     }
     if (!this.gesture) {
       // Sin gesto en marcha, con la herramienta de objetos se sigue el raton para
-      // resaltar el eje del gizmo que hay debajo: la pista visual de que se puede
-      // agarrar. Barato -un picking de tres ejes- y solo cuando toca.
+      // resaltar el eje del gizmo que hay debajo; con pincel, se proyecta la sonda
+      // de profundidad sobre la rejilla del suelo.
       this.updateHoverAxis(e);
+      this.updateDepthGuide(e.clientX, e.clientY);
       return;
     }
     e.preventDefault();
     this.moveGesture(e);
+    if (this.gesture?.kind === "stroke") this.updateDepthGuide(e.clientX, e.clientY);
   }
 
-  /** Resalta el eje del gizmo bajo el cursor, para la herramienta de objetos. */
+  /** Resalta el eje del gizmo bajo el cursor (objetos o edición de Origen 3D). */
   private updateHoverAxis(e: PointerEvent): void {
-    if (this.api.settings().tool !== "object") {
+    const s = this.api.settings();
+    let center: V3 | null = null;
+    if (s.origin.enabled && s.origin.editing) {
+      center = s.origin.transform.position;
+    } else if (s.tool === "object") {
+      const id = this.api.selectedObject();
+      const obj = id ? this.api.doc().objectById(id) : undefined;
+      if (obj) center = obj.transform.position;
+    }
+    if (!center) {
       if (this.hoverAxis !== null) {
         this.hoverAxis = null;
         this.dirty = true;
       }
       return;
     }
-    const id = this.api.selectedObject();
-    const obj = id ? this.api.doc().objectById(id) : undefined;
-    const axis = obj
-      ? pickAxis(this.api.settings().gizmo, this.rayAt(e), obj.transform.position, this.gizmoSize())
-      : null;
+    const axis = pickAxis(s.gizmo, this.rayAt(e), center, this.gizmoSize());
     if (axis !== this.hoverAxis) {
       this.hoverAxis = axis;
       this.dirty = true;
@@ -1152,6 +1760,11 @@ export class Viewport3D {
 
   private onWheel(e: WheelEvent): void {
     e.preventDefault();
+    if (e.altKey) {
+      this.adjustDepth(e.deltaY < 0 ? 1 : -1);
+      this.updateDepthGuide(e.clientX, e.clientY);
+      return;
+    }
     const r = this.rect();
     const ndcX = ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1;
     const ndcY = -(((e.clientY - r.top) / Math.max(1, r.height)) * 2 - 1);
@@ -1171,7 +1784,12 @@ export class Viewport3D {
    * asi que manda sobre el modo.
    */
   private beginGesture(e: PointerEvent): void {
-    const tool = this.api.settings().tool;
+    const s = this.api.settings();
+    if (s.origin.enabled && s.origin.editing) {
+      this.beginOriginGizmo(e);
+      return;
+    }
+    const tool = s.tool;
     if (tool === "object") {
       this.beginObject(e);
       return;
@@ -1224,6 +1842,10 @@ export class Viewport3D {
       this.moveObject(e);
       return;
     }
+    if (g.kind === "origin-gizmo") {
+      this.moveOriginGizmo(e);
+      return;
+    }
     const p = this.worldPoint(e);
     if (!p) return;
     this.smoothAt(p);
@@ -1236,6 +1858,10 @@ export class Viewport3D {
     if (!g) return;
 
     const history = this.api.history();
+    if (g.kind === "origin-gizmo") {
+      this.api.changed();
+      return;
+    }
     if (g.kind === "stroke") {
       // Un clic seco con Mayusculas no es un trazo: es marcar el anclaje. Se
       // descarta lo que hubiera en el constructor y se marca el punto. El umbral
@@ -1858,6 +2484,56 @@ export class Viewport3D {
     this.refreshState();
   }
 
+  /** Inicia arrastre del Gizmo sobre el Origen 3D (solo mueve/rota el pivote; no altera trazos previos). */
+  private beginOriginGizmo(e: PointerEvent): void {
+    const s = this.api.settings();
+    const ray = this.rayAt(e);
+    const mode = s.gizmo === "scale" ? "move" : s.gizmo;
+    const axis = pickAxis(mode, ray, s.origin.transform.position, this.gizmoSize());
+    if (!axis) {
+      // Clic fuera de los ejes del gizmo: reubica el Origen 3D en el punto bajo el cursor.
+      const p = this.worldPoint(e);
+      if (p) {
+        const snapped = s.snap.source === "grid";
+        const step = Math.max(5, s.snap.gridStep || 50);
+        const pos = snapped
+          ? { x: Math.round(p.x / step) * step, y: Math.round(p.y / step) * step, z: Math.round(p.z / step) * step }
+          : { x: p.x, y: p.y, z: p.z };
+        this.api.setOrigin?.({
+          transform: {
+            position: pos,
+            rotation: { ...s.origin.transform.rotation },
+            scale: { ...s.origin.transform.scale },
+          },
+        });
+        this.api.status(`Origen 3D en (${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)})`);
+        this.dirty = true;
+        this.refreshState();
+      }
+      return;
+    }
+
+    const start: import("../scene3d/objects").Transform3D = {
+      position: { ...s.origin.transform.position },
+      rotation: { ...s.origin.transform.rotation },
+      scale: { ...s.origin.transform.scale },
+    };
+    this.gesture = {
+      kind: "origin-gizmo",
+      grab: beginGizmo(mode, axis, start, ray),
+    };
+  }
+
+  /** Mueve o rota el Origen 3D en vivo para orientar los próximos trazos y objetos. */
+  private moveOriginGizmo(e: PointerEvent): void {
+    const g = this.gesture;
+    if (!g || g.kind !== "origin-gizmo") return;
+    const next = dragGizmo(g.grab, this.rayAt(e));
+    this.api.setOrigin?.({ transform: next });
+    this.dirty = true;
+    this.refreshState();
+  }
+
   /** Transforma el objeto agarrado siguiendo el cursor. */
   private moveObject(e: PointerEvent): void {
     const g = this.gesture;
@@ -1905,12 +2581,13 @@ export class Viewport3D {
   insertPrimitive(kind: PrimitiveKind): void {
     const doc = this.api.doc();
     const layer = doc.scene3dTarget();
-    // Delante del punto de mira: a la vista, no en un rincon del espacio.
-    const at = v3(this.camera.px, this.camera.py, this.camera.pz);
+    const origin = this.api.settings().origin;
+    const at = origin.enabled ? { ...origin.transform.position } : v3(this.camera.px, this.camera.py, this.camera.pz);
+    const rot = origin.enabled ? { ...origin.transform.rotation } : { x: 0, y: 0, z: 0 };
     const obj = makeObject(kind, uid(), layer.id, {
       transform: {
         position: at,
-        rotation: { x: 0, y: 0, z: 0 },
+        rotation: rot,
         scale: { x: 1, y: 1, z: 1 },
       },
     });
@@ -2538,7 +3215,11 @@ export class Viewport3D {
     //    uno del mundo, o el del ancla);
     //  - la COLOCACION la mueve en profundidad (en el plano, en el origen, en el
     //    ancla, o pegada al trazo que haya debajo).
-    const plane = drawPlane(s.drawPlane, this.camera, { depth: this.depth, anchor });
+    const plane = drawPlane(s.drawPlane, this.camera, {
+      depth: this.depth,
+      anchor,
+      origin: s.origin.enabled ? { ...s.origin.transform, axis: s.origin.axis } : null,
+    });
 
     // Modo "sobre el trazo": la profundidad sale del trazo que esta debajo del
     // cursor. Si no hay ninguno a tiro, se cae al plano, que es el respaldo
@@ -2566,7 +3247,13 @@ export class Viewport3D {
 
   /** Normal del plano de dibujo activo, para que el trazo la guarde. */
   private planeNormal(): V3 {
-    return planeNormalFor(this.api.settings().drawPlane, this.camera, this.api.settings().snap.anchor);
+    const s = this.api.settings();
+    return planeNormalFor(
+      s.drawPlane,
+      this.camera,
+      s.snap.anchor,
+      s.origin.enabled ? { ...s.origin.transform, axis: s.origin.axis } : null,
+    );
   }
 
   private sampleOf(e: PointerEvent, p: V3): Sample3D {

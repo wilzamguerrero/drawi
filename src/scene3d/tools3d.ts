@@ -16,7 +16,35 @@ import { DEFAULT_SNAP, type SnapSettings } from "./snap";
 import { DEFAULT_PLACEMENT, type PlacementSettings } from "./placement";
 import type { DrawPlaneKind } from "./drawplane";
 import type { GizmoMode } from "./gizmo";
-import type { PrimitiveKind } from "./objects";
+import type { PrimitiveKind, Transform3D } from "./objects";
+
+/** Qué plano local del Origen 3D se usa para dibujar (respetando su rotación). */
+export type OriginPlaneAxis = "xy" | "xz" | "zy";
+
+/**
+ * Origen / Pivote 3D (estilo Workplane / Origin de Blender):
+ * referencia viva con posición, rotación y plano local (XY/XZ/ZY). No altera los
+ * trazos ya existentes: todo trazo u objeto nuevo se crea en relación a este pivote.
+ */
+export interface Origin3DSettings {
+  enabled: boolean;
+  transform: Transform3D;
+  /** Plano local activo del pivote: XY (frente), XZ (suelo) o ZY (lado). */
+  axis: OriginPlaneAxis;
+  /** Cuando es true, el Gizmo 3D (Mover W / Rotar E) se acopla al Origen. */
+  editing: boolean;
+}
+
+export const DEFAULT_ORIGIN3D: Origin3DSettings = {
+  enabled: false,
+  transform: {
+    position: { x: 0, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0 },
+    scale: { x: 1, y: 1, z: 1 },
+  },
+  axis: "xy",
+  editing: false,
+};
 
 /**
  * Herramientas del visor.
@@ -150,6 +178,8 @@ export interface Scene3DSettings {
   gizmo: GizmoMode;
   /** Primitiva que inserta el boton "Insertar". */
   primitive: PrimitiveKind;
+  /** Origen / Pivote 3D interactivo (posición, rotación y escala). */
+  origin: Origin3DSettings;
 }
 
 export const DEFAULT_SCENE3D: Scene3DSettings = {
@@ -168,6 +198,14 @@ export const DEFAULT_SCENE3D: Scene3DSettings = {
   strokeReceiveShadow: false,
   gizmo: "move",
   primitive: "box",
+  origin: {
+    ...DEFAULT_ORIGIN3D,
+    transform: {
+      position: { ...DEFAULT_ORIGIN3D.transform.position },
+      rotation: { ...DEFAULT_ORIGIN3D.transform.rotation },
+      scale: { ...DEFAULT_ORIGIN3D.transform.scale },
+    },
+  },
 };
 
 /**

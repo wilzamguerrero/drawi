@@ -557,6 +557,10 @@ export class Editor {
         selectedObject: () => this.selectedObject3dId,
         selectObject: (id) => this.selectObject3D(id),
         setGizmoMode: (m) => this.setScene3D({ gizmo: m }),
+        setDrawPlane: (p) => this.setScene3D({ drawPlane: p }),
+        setGridEnabled: (on) => this.setScene3D({ grid: { ...this.scene3dSettings.grid, enabled: on } }),
+        setSnapSource: (src) => this.setSpaceSnap({ source: src }),
+        setOrigin: (patch) => this.setSpaceOrigin(patch),
         deleteObject: () => this.deleteSelectedObject(),
         status: (m) => this.status(m),
         changed: () => {
@@ -632,6 +636,27 @@ export class Editor {
 
   toggleMode3D(): void {
     this.setMode3D(!this.mode3d);
+  }
+
+  /** Cambia el ajuste del Origen 3D (posición, rotación, escala, edición). */
+  setSpaceOrigin(patch: Partial<import("../scene3d/tools3d").Origin3DSettings>): void {
+    const cur = this.scene3dSettings.origin;
+    this.scene3dSettings = {
+      ...this.scene3dSettings,
+      origin: {
+        ...cur,
+        ...patch,
+        transform: patch.transform
+          ? {
+              position: { ...patch.transform.position },
+              rotation: { ...patch.transform.rotation },
+              scale: { ...patch.transform.scale },
+            }
+          : cur.transform,
+      },
+    };
+    this.scene3dSettingsRevision++;
+    this.emitState();
   }
 
   /** Cambia la herramienta o los ajustes del visor espacial. */
