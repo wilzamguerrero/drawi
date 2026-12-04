@@ -84,8 +84,20 @@ export interface SliderOptions {
   hint?: string;
   /** Curva de respuesta: >1 da mas resolucion en los valores bajos. */
   gamma?: number;
+  /** Botón de icono delante de la etiqueta para activar control por dinámica/presión. */
+  dynamicToggle?: {
+    active: boolean;
+    title?: string;
+    onToggle: (next: boolean) => void;
+  };
   onInput: (value: number) => void;
 }
+
+const PEN_PRESSURE_SVG =
+  `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+  `<circle cx="8" cy="8" r="6.2" opacity="0.45"/>` +
+  `<path d="M11.6 4.4L6.7 9.3L5.4 10.6L6.7 9.3M9.8 3.6L12.4 6.2L7.5 11.1L4.6 11.4L4.9 8.5Z"/>` +
+  `</svg>`;
 
 /**
  * Deslizador con lectura editable.
@@ -94,7 +106,7 @@ export interface SliderOptions {
  * gravedad exacta se escriben, no se cazan arrastrando. La curva `gamma` reparte
  * el recorrido donde importa (tamanos pequenos, mezclas finas).
  */
-export function slider(options: SliderOptions): Control<number> {
+export function slider(options: SliderOptions): Control<number> & { setDynamicActive?(on: boolean): void } {
   const { min, max, gamma = 1 } = options;
   const decimals = options.decimals ?? (options.step && options.step < 1 ? 2 : 0);
   const RES = 1000;
@@ -166,9 +178,33 @@ export function slider(options: SliderOptions): Control<number> {
     }
   });
 
+  let dynActive = options.dynamicToggle?.active ?? false;
+  let dynBtn: HTMLButtonElement | null = null;
+  if (options.dynamicToggle) {
+    const dt = options.dynamicToggle;
+    dynBtn = el("button", {
+      class: `slider-dyn-btn${dynActive ? " is-active" : ""}`,
+      type: "button",
+      title: dt.title ?? "Activar control por dinámica activa (presión / velocidad / inclinación)",
+      html: PEN_PRESSURE_SVG,
+      on: {
+        click: () => {
+          dynActive = !dynActive;
+          if (dynBtn) setClass(dynBtn, "is-active", dynActive);
+          dt.onToggle(dynActive);
+          if (dynBtn) blurSoon(dynBtn);
+        },
+      },
+    });
+  }
+
+  const headLeft = dynBtn
+    ? el("span", { class: "slider-title" }, [dynBtn, labelNode])
+    : labelNode;
+
   const node = el("div", { class: "ctrl ctrl-slider", title: options.hint ?? "" }, [
     el("div", { class: "ctrl-head" }, [
-      labelNode,
+      headLeft,
       el("div", { class: "slider-value" }, [field, options.unit ? el("span", { class: "slider-unit", text: options.unit }) : null]),
     ]),
     range,
@@ -182,6 +218,10 @@ export function slider(options: SliderOptions): Control<number> {
       range.value = String(toSlider(value));
       field.value = num(value, decimals);
       paint(value);
+    },
+    setDynamicActive(on: boolean) {
+      dynActive = on;
+      if (dynBtn) setClass(dynBtn, "is-active", on);
     },
   };
 }

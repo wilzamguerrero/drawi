@@ -76,6 +76,7 @@ export interface MenuHooks {
   exportPng(): void;
   exportSvg(): void;
   diagnostics?: () => void;
+  brushAdvanced?: (tab?: "tip" | "dynamics") => void;
 }
 
 /**

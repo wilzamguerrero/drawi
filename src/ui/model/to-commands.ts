@@ -233,5 +233,36 @@ export function buildCommands(editor: Editor, state: EditorState, hooks: MenuHoo
     });
   }
 
+  if (hooks.brushAdvanced) {
+    out.push({
+      id: "brush-advanced",
+      label: "Ajustes avanzados del pincel",
+      icon: "tune",
+      keywords: "pincel avanzados brush advanced ajustes punta dispersion transferencia",
+      trail: ["Pincel"],
+      kind: "action",
+      run: () => hooks.brushAdvanced?.("tip"),
+      edit: null,
+      dockTab: null,
+      radialPath: null,
+      on: false,
+      disabled: false,
+    });
+    out.push({
+      id: "pen-pressure-curve",
+      label: "Curva de presión del lápiz",
+      icon: "brush",
+      keywords: "presion curva pressure curve lapiz suave fuerte sensibilidad magma",
+      trail: ["Pincel"],
+      kind: "action",
+      run: () => hooks.brushAdvanced?.("dynamics"),
+      edit: null,
+      dockTab: null,
+      radialPath: null,
+      on: false,
+      disabled: false,
+    });
+  }
+
   return out;
 }

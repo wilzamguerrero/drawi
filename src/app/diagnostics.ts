@@ -95,6 +95,7 @@ export interface DiagHost {
   status(message: string): void;
   setStrokeDiagEnabled(on: boolean): void;
   setStrokeDiagRefDot(on: boolean): void;
+  setTiltTestEnabled(on: boolean): void;
   getAbSettings(): AbSettingsSnapshot;
   captureAbOriginals(): AbSettingsSnapshot;
   applyAbSettings(patch: Partial<AbSettingsSnapshot>): void;
@@ -107,7 +108,7 @@ export interface DiagHost {
   cancelReplay(): void;
 }
 
-type DiagTab = "perf" | "pipeline";
+type DiagTab = "perf" | "tilt" | "pipeline";
 
 const fmt = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(2));
 const fmtMs = (v: number | null): string => (v === null ? "—" : `${v.toFixed(2)} ms`);
@@ -131,6 +132,7 @@ export class Diagnostics {
   private controlsMount: HTMLElement;
   private metricsMount: HTMLElement;
   private tabPerfBtn: HTMLElement;
+  private tabTiltBtn: HTMLElement;
   private tabPipeBtn: HTMLElement;
   private timer = 0;
   private visible = false;
@@ -153,11 +155,12 @@ export class Diagnostics {
     };
 
     this.tabPerfBtn = btn("Trazo y latencia", () => this.setTab("perf"), "diag-tab is-active");
+    this.tabTiltBtn = btn("Test Tilt", () => this.setTab("tilt"), "diag-tab");
     this.tabPipeBtn = btn("Pipeline", () => this.setTab("pipeline"), "diag-tab");
 
     const bar = el("div", { class: "diag-bar" }, [
       el("strong", {}, ["Diagnóstico"]),
-      el("div", { class: "diag-tabs" }, [this.tabPerfBtn, this.tabPipeBtn]),
+      el("div", { class: "diag-tabs" }, [this.tabPerfBtn, this.tabTiltBtn, this.tabPipeBtn]),
       btn("Copiar", () => this.copy()),
       btn("Cerrar", () => this.hide()),
     ]);
@@ -248,8 +251,10 @@ export class Diagnostics {
   setTab(tab: DiagTab): void {
     this.tab = tab;
     this.tabPerfBtn.classList.toggle("is-active", tab === "perf");
+    this.tabTiltBtn.classList.toggle("is-active", tab === "tilt");
     this.tabPipeBtn.classList.toggle("is-active", tab === "pipeline");
     this.controlsDirty = true;
+    this.host.setTiltTestEnabled(this.visible && tab === "tilt");
     if (tab === "perf" && this.visible && !this.host.strokeDiag.enabled) {
       this.host.setStrokeDiagEnabled(true);
     }
@@ -259,12 +264,14 @@ export class Diagnostics {
   show(tab?: DiagTab): void {
     if (tab) this.tab = tab;
     this.tabPerfBtn.classList.toggle("is-active", this.tab === "perf");
+    this.tabTiltBtn.classList.toggle("is-active", this.tab === "tilt");
     this.tabPipeBtn.classList.toggle("is-active", this.tab === "pipeline");
     if (!this.el.isConnected) document.body.appendChild(this.el);
     this.visible = true;
     this.el.classList.add("is-open");
     this.onVisibilityChange?.(true);
     this.controlsDirty = true;
+    this.host.setTiltTestEnabled(this.tab === "tilt");
     if (this.tab === "perf") {
       this.host.setStrokeDiagEnabled(true);
     }
@@ -284,6 +291,7 @@ export class Diagnostics {
     window.clearInterval(this.timer);
     this.timer = 0;
     this.host.cancelReplay();
+    this.host.setTiltTestEnabled(false);
     // Apaga la instrumentación al cerrar para costo 0 en uso normal.
     this.host.setStrokeDiagEnabled(false);
   }
@@ -301,9 +309,52 @@ export class Diagnostics {
     if (!this.visible) return;
     if (this.tab === "perf") {
       this.refreshPerf();
+    } else if (this.tab === "tilt") {
+      this.refreshTilt();
     } else {
       this.refreshPipeline();
     }
+  }
+
+  // ------------------------------------------------ pestaña: test tilt (aggie)
+
+  private refreshTilt(): void {
+    if (this.controlsDirty) {
+      clear(this.controlsMount);
+      const clearBtn = el("button", { class: "diag-btn", type: "button" }, ["Limpiar puntos"]);
+      clearBtn.addEventListener("click", () => {
+        this.host.strokeDiag.clearTiltTest();
+        this.host.invalidateAll();
+        this.refreshTilt();
+      });
+      this.controlsMount.appendChild(
+        el("div", { class: "diag-ctrl-row" }, [
+          clearBtn,
+          el("span", { class: "diag-subnote" }, [
+            "Dibuja sobre el lienzo: puntos aguamarina = muestras crudas (r·presión), brújula azul = tilt/twist.",
+          ]),
+        ]),
+      );
+      this.controlsDirty = false;
+    }
+
+    const summary = this.host.getStrokeDiagSummary();
+    const pt = summary.context.penTelemetry;
+    const logLines = this.host.strokeDiag.tiltLogLines;
+
+    clear(this.metricsMount);
+    const statusLine =
+      `type: ${pt.pointerType}, pressure: ${pt.rawPressure.toFixed(3)} (curva: ${pt.shapedPressure.toFixed(3)}), ` +
+      `tiltX: ${pt.tiltX}, tiltY: ${pt.tiltY}, twist: ${pt.twistDeg}, width: ${Math.round(pt.width)}, height: ${Math.round(pt.height)}, ${pt.rateHz} Hz`;
+    this.metricsMount.appendChild(el("div", { class: "diag-tilt-status" }, [statusLine]));
+
+    const logBox = el(
+      "pre",
+      { class: "diag-tilt-log" },
+      [logLines.length > 0 ? logLines.join("\n") : "Mueve o apoya el lápiz sobre el lienzo para ver los eventos crudos…"],
+    );
+    this.metricsMount.appendChild(logBox);
+    this.lastText = `${statusLine}\n\n${logLines.join("\n")}`;
   }
 
   // ------------------------------------------------ pestaña: trazo y latencia
@@ -418,6 +469,28 @@ export class Diagnostics {
     bgRow("Historial", summary.bgTasks.history);
     bgRow("Miniaturas", summary.bgTasks.thumbnails);
     bgRow("Autoguardado", summary.bgTasks.autosave);
+
+    // 3.5 Inspector de Lápiz / Tilt / Presión en vivo (estilo tilt.html de Aggie/Magma)
+    const pt = summary.context.penTelemetry;
+    section("Lápiz / Presión / Tilt (en vivo)");
+    const tiltCanvas = el("canvas", { class: "diag-tilt-canvas" }) as HTMLCanvasElement;
+    tiltCanvas.width = 76;
+    tiltCanvas.height = 76;
+    drawTiltRadar(tiltCanvas, pt);
+    const tiltInfo = el("div", { class: "diag-tilt-info" }, [
+      el("div", {}, [`tipo: ${pt.pointerType} · ev: ${pt.eventType} · ${pt.rateHz} Hz`]),
+      el("div", {}, [
+        `presión cruda: ${pt.rawPressure.toFixed(3)} → curva: ${pt.shapedPressure.toFixed(3)}`,
+      ]),
+      el("div", {}, [`tiltX: ${pt.tiltX}° · tiltY: ${pt.tiltY}° · twist: ${pt.twistDeg}°`]),
+      el("div", {}, [
+        `contacto: ${Math.round(pt.width)}×${Math.round(pt.height)} px · botones: ${pt.buttons}`,
+      ]),
+    ]);
+    this.metricsMount.appendChild(el("div", { class: "diag-tilt-row" }, [tiltCanvas, tiltInfo]));
+    out.push(
+      `  pen=${pt.pointerType} ev=${pt.eventType} rate=${pt.rateHz}Hz rawP=${pt.rawPressure.toFixed(3)} shapedP=${pt.shapedPressure.toFixed(3)} tilt=(${pt.tiltX},${pt.tiltY}) twist=${pt.twistDeg}`,
+    );
 
     // 4. Contexto del motor y lienzo
     const c = summary.context;
@@ -1060,4 +1133,60 @@ function describeSettingDiffs(orig: AbSettingsSnapshot, cur: AbSettingsSnapshot)
     diffs.push(`ink-SO=${cur.delegatedInk ? "ON" : "OFF"}`);
   }
   return diffs;
+}
+
+/** Dibuja el radar compacto de presión + inclinación (tiltX/tiltY) + twist, estilo tilt.html. */
+function drawTiltRadar(
+  canvas: HTMLCanvasElement,
+  pt: StrokeDiagSummary["context"]["penTelemetry"],
+): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  const cx = w / 2;
+  const cy = h / 2;
+  const R = Math.min(cx, cy) - 6;
+  ctx.clearRect(0, 0, w, h);
+
+  // Aro exterior y ejes
+  ctx.strokeStyle = "rgba(143, 183, 255, 0.25)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.moveTo(cx - R, cy);
+  ctx.lineTo(cx + R, cy);
+  ctx.moveTo(cx, cy - R);
+  ctx.lineTo(cx, cy + R);
+  ctx.stroke();
+
+  // Disco de presión cruda (radio proporcional a rawPressure)
+  const pr = Math.max(2, Math.min(R, pt.rawPressure * R));
+  ctx.fillStyle = "rgba(79, 140, 255, 0.45)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, pr, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Vector de inclinación (tiltX/tiltY en grados, -90..90)
+  const tx = Math.max(-1, Math.min(1, pt.tiltX / 90));
+  const ty = Math.max(-1, Math.min(1, pt.tiltY / 90));
+  ctx.strokeStyle = "#58e0ff";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + tx * R, cy + ty * R);
+  ctx.stroke();
+
+  // Marca de rotación del barril (twist)
+  const twRad = (pt.twistDeg * Math.PI) / 180;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(twRad);
+  ctx.strokeStyle = "#ffb347";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, -R - 2);
+  ctx.lineTo(0, -R + 5);
+  ctx.stroke();
+  ctx.restore();
 }

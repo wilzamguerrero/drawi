@@ -1,5 +1,6 @@
 import { Editor, type EditorState } from "../app/editor";
 import { Diagnostics } from "../app/diagnostics";
+import { BrushAdvancedPanel } from "./brush-advanced";
 import { consumeLaunchFiles } from "../io/file-handle";
 import { Busy } from "./busy";
 import { el, setClass } from "./dom";
@@ -50,6 +51,7 @@ export class App {
   private panels: Panels;
   private sideDock: SideDock;
   private diagnostics: Diagnostics;
+  private brushAdvanced: BrushAdvancedPanel;
   private busy: Busy;
   private stage: HTMLElement;
   private chrome: HTMLElement;
@@ -96,11 +98,19 @@ export class App {
       },
     );
     this.panels = new Panels();
-    this.sideDock = new SideDock(this.editor, () => {
-      this.pantone.open();
-      this.editor.status("Rueda de color");
-      this.wake();
-    });
+    this.brushAdvanced = new BrushAdvancedPanel(this.editor);
+    this.sideDock = new SideDock(
+      this.editor,
+      () => {
+        this.pantone.open();
+        this.editor.status("Rueda de color");
+        this.wake();
+      },
+      (tab) => {
+        this.brushAdvanced.toggle(tab);
+        this.wake();
+      },
+    );
     // Panel de diagnóstico integrado (Ctrl+Alt+D / Ctrl+Alt+P). Accesible desde
     // consola como `window.__drawiDiag` y `window.__drawiPerf`.
     this.diagnostics = new Diagnostics(this.editor);
@@ -125,6 +135,10 @@ export class App {
       exportSvg: () => this.editor.status(exportVector(this.editor)),
       diagnostics: () => {
         this.diagnostics.toggle();
+        this.wake();
+      },
+      brushAdvanced: (tab) => {
+        this.brushAdvanced.show(tab ?? "tip");
         this.wake();
       },
     };

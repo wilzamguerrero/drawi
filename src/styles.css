@@ -2686,3 +2686,46 @@ body {
   width: 18px;
   height: 18px;
 }
+
+/* Botón compacto de dinámica/presión delante de los atributos del pincel (Tamaño, Opacidad, Flujo) */
+.slider-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.slider-dyn-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(210, 215, 228, 0.52);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.slider-dyn-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #e8ecf6;
+}
+
+.slider-dyn-btn.is-active {
+  background: rgba(79, 140, 255, 0.24);
+  border-color: rgba(79, 140, 255, 0.85);
+  color: #8fb7ff;
+  box-shadow: 0 0 0 1px rgba(79, 140, 255, 0.25);
+}
+
+/* Aísla el contenedor del lienzo en una capa GPU estable para evitar parpadeos al actualizar paneles/HUD */
+.canvas-host {
+  contain: layout style paint;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}

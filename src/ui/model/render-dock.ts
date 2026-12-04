@@ -53,7 +53,13 @@ export class DockRenderer {
   sync(state: EditorState): void {
     if (this.mode && this.brushByMode) this.mode.set(this.brushByMode.current(state));
     for (const { field, ctrl, el } of this.entries.values()) {
-      if (field.kind === "number") (ctrl as unknown as Control<number>).set(field.get(state));
+      if (field.kind === "number") {
+        const nc = ctrl as unknown as Control<number> & { setDynamicActive?(on: boolean): void };
+        nc.set(field.get(state));
+        if (field.dynamicToggle && nc.setDynamicActive) {
+          nc.setDynamicActive(field.dynamicToggle.get(state));
+        }
+      }
       else if (field.kind === "toggle") (ctrl as unknown as Control<boolean>).set(field.get(state));
       else if (field.kind === "choice") (ctrl as unknown as Control<string>).set(field.get(state));
       else if (field.kind === "action") {
@@ -120,6 +126,13 @@ export class DockRenderer {
           unit: f.unit,
           hint,
           value: f.get(s0),
+          dynamicToggle: f.dynamicToggle
+            ? {
+                active: f.dynamicToggle.get(s0),
+                title: f.dynamicToggle.title,
+                onToggle: (v) => f.dynamicToggle!.set(v),
+              }
+            : undefined,
           onInput: (v) => f.set(v),
         });
         break;

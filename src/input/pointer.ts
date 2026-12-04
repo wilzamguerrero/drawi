@@ -89,6 +89,18 @@ const DEFAULT_CONFIG: PointerConfig = {
  * - Rechazo de palma por tipo de puntero y por area de contacto.
  * - Gestos de 2 dedos resueltos aqui, nunca confundidos con un trazo.
  */
+export interface RawPenTelemetry {
+  pointerType: string;
+  eventType: string;
+  rawPressure: number;
+  tiltX: number;
+  tiltY: number;
+  twistDeg: number;
+  width: number;
+  height: number;
+  buttons: number;
+}
+
 export class PointerInput {
   readonly config: PointerConfig;
 
@@ -106,9 +118,19 @@ export class PointerInput {
     rotation: number;
   } | null = null;
   private disposers: Array<() => void> = [];
-  /** Presion cruda maxima observada: calibra lapices que no llegan a 1.0. */
-  private pressureCeiling = 0.62;
   private sawRealPressure = false;
+  /** Última telemetría cruda del puntero/lápiz (para el inspector tipo tilt.html). */
+  readonly rawTelemetry: RawPenTelemetry = {
+    pointerType: "mouse",
+    eventType: "idle",
+    rawPressure: 0,
+    tiltX: 0,
+    tiltY: 0,
+    twistDeg: 0,
+    width: 0,
+    height: 0,
+    buttons: 0,
+  };
   /** True cuando el navegador entrega eventos `pointerrawupdate` de baja latencia. */
   private sawRawUpdate = false;
   /** Cuando Delegated Ink (OS) está activo, la especificación exige usar `pointermove` + coalesced, no `pointerrawupdate`. */
@@ -167,7 +189,8 @@ export class PointerInput {
     });
     this.listen(this.el, "lostpointercapture", (e) => {
       const pe = e as PointerEvent;
-      if (pe.pointerId === this.active) this.onUp(pe, true);
+      // Consolida en vez de cancelar si Windows Ink pierde brevemente la captura.
+      if (pe.pointerId === this.active) this.onUp(pe, false);
     });
     this.listen(
       this.el,
@@ -215,12 +238,26 @@ export class PointerInput {
     }
     if (raw <= 0.0001) return this.sawRealPressure ? 0 : -1;
     this.sawRealPressure = true;
-    // Auto-calibracion: casi ningun lapiz llega a 1.0, el techo se adapta.
-    if (raw > this.pressureCeiling) this.pressureCeiling += (raw - this.pressureCeiling) * 0.5;
-    return clamp01(raw / Math.max(0.25, this.pressureCeiling));
+    // Presión directa 0..1 (como Magma/Photoshop), sin deriva oculta de techo:
+    // todo el ajuste de sensibilidad lo controla la Curva de presión del usuario.
+    return clamp01(raw);
+  }
+
+  private recordTelemetry(e: PointerEvent): void {
+    const rt = this.rawTelemetry;
+    rt.pointerType = e.pointerType || "mouse";
+    rt.eventType = e.type;
+    rt.rawPressure = Number.isFinite(e.pressure) ? e.pressure : 0;
+    rt.tiltX = e.tiltX || 0;
+    rt.tiltY = e.tiltY || 0;
+    rt.twistDeg = e.twist || 0;
+    rt.width = e.width || 0;
+    rt.height = e.height || 0;
+    rt.buttons = e.buttons || 0;
   }
 
   private sample(e: PointerEvent, predicted = false): InputSample {
+    if (!predicted) this.recordTelemetry(e);
     const kind = (e.pointerType || "mouse") as PointerKind;
     const p = this.local(e.clientX, e.clientY);
     const { tilt, azimuth } = this.tiltOf(e);

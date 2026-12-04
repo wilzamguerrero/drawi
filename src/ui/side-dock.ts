@@ -119,10 +119,16 @@ export class SideDock {
 
   /** Abre la rueda de color flotante (la resuelve la App). */
   private onOpenWheel: () => void;
+  private onOpenBrushAdvanced: (tab?: "tip" | "dynamics") => void;
   private editor: Editor;
 
-  constructor(editor: Editor, onOpenWheel: () => void = () => {}) {
+  constructor(
+    editor: Editor,
+    onOpenWheel: () => void = () => {},
+    onOpenBrushAdvanced: (tab?: "tip" | "dynamics") => void = () => {},
+  ) {
     this.onOpenWheel = onOpenWheel;
+    this.onOpenBrushAdvanced = onOpenBrushAdvanced;
     this.editor = editor;
     const schema = buildSchema(editor, editor.state, NO_HOOKS);
     const byId = new Map(schema.map((d) => [d.id, d] as const));
@@ -246,6 +252,22 @@ export class SideDock {
     preview.width = 520;
     preview.height = 128;
     this.customs.set("brush-preview", { el: preview, sync: (s) => drawBrushPreview(preview, s) });
+
+    // Accesos rápidos al panel flotante de Ajustes avanzados y Curva de presión (estilo Magma).
+    const advBtn = button({
+      iconName: "tune",
+      label: "Avanzado",
+      title: "Abrir panel de Ajustes avanzados del pincel",
+      onClick: () => this.onOpenBrushAdvanced("tip"),
+    });
+    const pcurveBtn = button({
+      iconName: "brush",
+      label: "Curva presión",
+      title: "Ajustar curva de presión del lápiz (Suave / Media / Fuerte)",
+      onClick: () => this.onOpenBrushAdvanced("dynamics"),
+    });
+    const advRow = el("div", { class: "dock-row" }, [advBtn.el, pcurveBtn.el]);
+    this.customs.set("brush-advanced-btn", { el: advRow });
 
     // Nota viva de la dinámica activa.
     const dynHint = fieldLabel(DYNAMICS_INFO[editor.brush.dynamics].hint);

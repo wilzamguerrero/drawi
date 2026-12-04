@@ -6,7 +6,7 @@ import type { Body } from "../physics/world";
 import { GIZMO, type SymmetryHandle, type SymmetryState } from "../symmetry/symmetry";
 import type { Camera } from "./camera";
 import type { Layer } from "./layer";
-import type { StrokeRefDot } from "../app/stroke-diagnostics";
+import type { StrokeRefDot, TiltOverlayState } from "../app/stroke-diagnostics";
 
 const ACCENT = "#4f8cff";
 const ACCENT_SOFT = "rgba(79, 140, 255, 0.22)";
@@ -46,6 +46,8 @@ export interface OverlayState {
   isSelectTool?: boolean;
   /** Punto de referencia crudo del diagnóstico de latencia (mismo fotograma que la tinta). */
   diagRefDot?: StrokeRefDot | null;
+  /** Visualización en vivo tipo `tilt.html` (puntos crudos + brújula de inclinación). */
+  diagTilt?: TiltOverlayState | null;
 }
 
 /**
@@ -83,11 +85,73 @@ export class OverlayRenderer {
     if (state.cursor && !state.previewShape) {
       this.drawCursor(ctx, state.cursor, state.cursorRadius);
     }
+    if (state.diagTilt) {
+      this.drawDiagTilt(ctx, state.diagTilt);
+    }
     if (state.diagRefDot) {
       this.drawDiagRefDot(ctx, state.diagRefDot);
     }
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  /**
+   * Visualización tipo `x.aggie.io/tilt.html`: puntos crudos aguamarina con
+   * radio proporcional a la presión + brújula de inclinación (tiltX/tiltY),
+   * rotación de barril (twist) y caja de contacto naranja.
+   */
+  private drawDiagTilt(ctx: CanvasRenderingContext2D, tilt: TiltOverlayState): void {
+    ctx.save();
+    // Puntos crudos recibidos del digitalizador (sin suavizado ni interpolación)
+    if (tilt.dots.length > 0) {
+      ctx.fillStyle = "rgba(102, 205, 170, 0.9)";
+      for (let i = 0; i < tilt.dots.length; i++) {
+        const d = tilt.dots[i];
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r, 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    const p = tilt.pen;
+    if (p) {
+      const r = Math.max(2, 10 * Math.max(0, p.pressure));
+      const r2 = 44;
+      ctx.fillStyle = "rgba(100, 149, 237, 0.85)";
+      ctx.strokeStyle = "rgba(100, 149, 237, 0.9)";
+      ctx.lineWidth = 1.5;
+
+      // Disco central de presión
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, TAU);
+      ctx.fill();
+
+      // Aro de inclinación + vector tiltX/tiltY
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r2, 0, TAU);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + r2 * 1.8 * (p.tiltX / 90), p.y + r2 * 1.8 * (p.tiltY / 90));
+      ctx.stroke();
+
+      // Indicador de rotación del barril (twist)
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate((p.twistDeg * Math.PI) / 180);
+      ctx.beginPath();
+      ctx.moveTo(-8, -r2 - 6);
+      ctx.lineTo(0, -r2 - 15);
+      ctx.lineTo(8, -r2 - 6);
+      ctx.stroke();
+      ctx.restore();
+
+      // Caja de contacto
+      if (p.width > 1 || p.height > 1) {
+        ctx.strokeStyle = "rgba(255, 165, 0, 0.85)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.x - p.width / 2, p.y - p.height / 2, p.width, p.height);
+      }
+    }
+    ctx.restore();
   }
 
   /**

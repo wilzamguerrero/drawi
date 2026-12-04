@@ -77,6 +77,12 @@ export interface NumberField extends FieldBase {
   gamma?: number;
   unit?: string;
   decimals?: number;
+  /** Interruptor de icono al frente del atributo para ligarlo a la dinámica activa. */
+  dynamicToggle?: {
+    get: (s: EditorState) => boolean;
+    set: (v: boolean) => void;
+    title?: string;
+  };
   get: (s: EditorState) => number;
   set: (v: number) => void;
 }
@@ -233,11 +239,47 @@ export function buildSchema(editor: Editor, _state: EditorState, hooks: MenuHook
   // Opciones comunes a los tres modos. El radial las clona bajo cada modo; el
   // dock las muestra una vez. "Familia" solo aplica en Arrastre (pull).
   const brushOptions: SchemaNode[] = [
-    { kind: "number", id: "size", label: "Tamano", icon: "plus", min: 0.5, max: 400, step: 0.5, gamma: 2.2, unit: "px", decimals: 1, hint: "Diametro base ([ y ] lo cambian sin soltar el lapiz).", get: (s) => s.brush.size, set: (v) => editor.setBrush({ size: v }) },
-    { kind: "number", id: "opacity", label: "Opacidad", icon: "droplet", min: 0.02, max: 1, step: 0.01, decimals: 2, get: (s) => s.brush.opacity, set: (v) => editor.setBrush({ opacity: v }) },
+    {
+      kind: "number",
+      id: "size",
+      label: "Tamano",
+      icon: "plus",
+      min: 0.5,
+      max: 400,
+      step: 0.5,
+      gamma: 2.2,
+      unit: "px",
+      decimals: 1,
+      hint: "Diametro base ([ y ] lo cambian sin soltar el lapiz).",
+      dynamicToggle: {
+        get: (s) => s.brush.dynamicSize !== false,
+        set: (v) => editor.setBrush({ dynamicSize: v }),
+        title: "Modular Tamaño con la dinámica activa (presión / velocidad / inclinación)",
+      },
+      get: (s) => s.brush.size,
+      set: (v) => editor.setBrush({ size: v }),
+    },
+    {
+      kind: "number",
+      id: "opacity",
+      label: "Opacidad",
+      icon: "droplet",
+      min: 0.02,
+      max: 1,
+      step: 0.01,
+      decimals: 2,
+      dynamicToggle: {
+        get: (s) => !!s.brush.dynamicOpacity,
+        set: (v) => editor.setBrush({ dynamicOpacity: v }),
+        title: "Modular Opacidad con la dinámica activa (presión / velocidad / inclinación)",
+      },
+      get: (s) => s.brush.opacity,
+      set: (v) => editor.setBrush({ opacity: v }),
+    },
     // Vista previa del trazo: cromo propio del dock (el radial no la muestra).
     // El adaptador del dock la renderiza por id; aquí solo se declara su lugar.
     { kind: "custom", id: "brush-preview", label: "Vista previa", surfaces: ["dock"], visible: (s) => s.brush.mode !== "erase" },
+    { kind: "custom", id: "brush-advanced-btn", label: "Ajustes avanzados", surfaces: ["dock"], visible: (s) => s.brush.mode !== "erase" },
     {
       kind: "choice",
       id: "dynamics",
@@ -332,7 +374,25 @@ export function buildSchema(editor: Editor, _state: EditorState, hooks: MenuHook
     { kind: "toggle", id: "as-raster", label: "Pincel raster", icon: "brush", hint: "Pincel tipo Photoshop: estampa una punta con textura a lo largo del trazo sobre una capa de pixeles. Rapido y sin vectores. Como 'Acuarela', pero seco.", visible: (s) => s.brush.mode !== "erase" && !s.brush.asMatter && !s.brush.asAqua, get: (s) => s.brush.asRaster, set: (v) => editor.setBrush({ asRaster: v }) },
     { kind: "number", id: "raster-hardness", label: "Dureza", icon: "brush", min: 0, max: 1, step: 0.01, decimals: 2, hint: "Dureza del borde de la punta: 1 es un disco neto, 0 un degradado suave desde el centro.", visible: (s) => s.brush.asRaster && s.brush.mode !== "erase", get: (s) => s.brush.rasterHardness, set: (v) => editor.setBrush({ rasterHardness: v }) },
     { kind: "number", id: "raster-spacing", label: "Espaciado", icon: "tune", min: 0.01, max: 1, step: 0.01, decimals: 2, hint: "Separacion entre estampas, fraccion del diametro. Bajo = trazo continuo; alto = sello discontinuo.", visible: (s) => s.brush.asRaster && s.brush.mode !== "erase", get: (s) => s.brush.rasterSpacing, set: (v) => editor.setBrush({ rasterSpacing: v }) },
-    { kind: "number", id: "raster-flow", label: "Flujo", icon: "droplet", min: 0.02, max: 1, step: 0.01, decimals: 2, hint: "Pintura que suelta cada estampa. La opacidad de arriba limita el total del trazo por mucho que se solapen.", visible: (s) => s.brush.asRaster && s.brush.mode !== "erase", get: (s) => s.brush.rasterFlow, set: (v) => editor.setBrush({ rasterFlow: v }) },
+    {
+      kind: "number",
+      id: "raster-flow",
+      label: "Flujo",
+      icon: "droplet",
+      min: 0.02,
+      max: 1,
+      step: 0.01,
+      decimals: 2,
+      hint: "Pintura que suelta cada estampa. La opacidad de arriba limita el total del trazo por mucho que se solapen.",
+      visible: (s) => s.brush.asRaster && s.brush.mode !== "erase",
+      dynamicToggle: {
+        get: (s) => !!s.brush.dynamicFlow,
+        set: (v) => editor.setBrush({ dynamicFlow: v }),
+        title: "Modular Flujo con la dinámica activa (presión / velocidad / inclinación)",
+      },
+      get: (s) => s.brush.rasterFlow,
+      set: (v) => editor.setBrush({ rasterFlow: v }),
+    },
     { kind: "number", id: "raster-angle", label: "Angulo", icon: "tune", min: 0, max: 360, step: 1, unit: "grados", visible: (s) => s.brush.asRaster && s.brush.mode !== "erase", get: (s) => s.brush.rasterAngle, set: (v) => editor.setBrush({ rasterAngle: v }) },
     { kind: "number", id: "raster-roundness", label: "Redondez", icon: "tune", min: 0.05, max: 1, step: 0.01, decimals: 2, hint: "1 = punta redonda; por debajo se achata y da un trazo caligrafico.", visible: (s) => s.brush.asRaster && s.brush.mode !== "erase", get: (s) => s.brush.rasterRoundness, set: (v) => editor.setBrush({ rasterRoundness: v }) },
     { kind: "toggle", id: "raster-angle-follow", label: "Angulo sigue al trazo", icon: "tune", hint: "La punta gira para seguir la direccion del trazo (puntas planas que caligrafian solas).", visible: (s) => s.brush.asRaster && s.brush.mode !== "erase", get: (s) => s.brush.rasterAngleFollow, set: (v) => editor.setBrush({ rasterAngleFollow: v }) },

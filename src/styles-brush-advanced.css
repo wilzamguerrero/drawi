@@ -1,0 +1,299 @@
+/*
+ * Panel flotante "Ajustes avanzados del pincel" (estilo Magma / Photoshop)
+ * y editor visual interactivo de Curva de presión.
+ * Sin backdrop-filter para no añadir carga al compositor del lienzo.
+ */
+.badv-panel {
+  display: none;
+  position: fixed;
+  z-index: 2147482500;
+  width: min(580px, calc(100vw - 32px));
+  height: min(500px, calc(100vh - 48px));
+  flex-direction: column;
+  background: #1b1b20;
+  color: #e7e8ee;
+  border: 1px solid #2e2f38;
+  border-radius: 12px;
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.62);
+  overflow: hidden;
+  font: 12px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+.badv-panel.is-open {
+  display: flex;
+}
+
+.badv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: #151519;
+  border-bottom: 1px solid #282932;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.badv-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f2f3f8;
+}
+
+.badv-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #9b9ca8;
+  cursor: pointer;
+}
+
+.badv-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.badv-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.badv-side {
+  flex: 0 0 196px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid #282932;
+  background: #17171c;
+}
+
+.badv-nav {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 0;
+  overflow: auto;
+  flex: 1 1 auto;
+}
+
+.badv-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+  background: transparent;
+  color: #c2c4d0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.badv-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff;
+}
+
+.badv-nav-btn.is-active {
+  background: #2b2d38;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.badv-nav-ico {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+  opacity: 0.85;
+}
+
+.badv-nav-lbl {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badv-nav-chev {
+  color: #7c7e8c;
+  font-size: 14px;
+}
+
+.badv-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border-top: 1px solid #282932;
+}
+
+.badv-foot-btn {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #323440;
+  border-radius: 7px;
+  background: #23242d;
+  color: #d8dae5;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.badv-foot-btn:hover {
+  background: #2d2f3b;
+  color: #fff;
+}
+
+.badv-foot-btn.is-accent {
+  background: #23385d;
+  border-color: #4f8cff;
+  color: #eef4ff;
+}
+
+.badv-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.badv-preview {
+  width: 100%;
+  height: 78px;
+  flex: 0 0 78px;
+  background: #141418;
+  border-bottom: 1px solid #282932;
+}
+
+.badv-panes {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 12px 14px 16px;
+}
+
+.badv-pane {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.badv-pane.is-active {
+  display: flex;
+}
+
+.badv-subhead {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #9ba5bc;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.badv-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(79, 140, 255, 0.1);
+  border: 1px solid rgba(79, 140, 255, 0.25);
+  color: #b7cef7;
+  font-size: 11.5px;
+}
+
+/* ---- Editor visual de Curva de presión (estilo Magma) ---- */
+.pcurve-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #2b2d36;
+  border-radius: 9px;
+  background: #15151a;
+}
+
+.pcurve-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pcurve-preset,
+.pcurve-reset {
+  padding: 4px 9px;
+  border: 1px solid #323440;
+  border-radius: 6px;
+  background: #22232b;
+  color: #cfd2df;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pcurve-preset:hover,
+.pcurve-reset:hover {
+  background: #2c2e39;
+  color: #fff;
+}
+
+.pcurve-preset.is-active {
+  background: #264170;
+  border-color: #4f8cff;
+  color: #eef4ff;
+}
+
+.pcurve-reset {
+  margin-left: auto;
+  color: #9d9fa9;
+}
+
+.pcurve-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.pcurve-grid {
+  stroke: rgba(255, 255, 255, 0.09);
+  stroke-width: 1;
+}
+
+.pcurve-ref {
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.pcurve-axis {
+  fill: #848694;
+  font-size: 9px;
+  font-family: ui-monospace, monospace;
+}
+
+.pcurve-line {
+  fill: none;
+  stroke: #58a6ff;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.pcurve-handle {
+  fill: #15151a;
+  stroke: #58a6ff;
+  stroke-width: 2.2;
+}
+
+.pcurve-read {
+  font-size: 11px;
+  color: #9ba3b8;
+}

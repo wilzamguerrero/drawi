@@ -1,4 +1,5 @@
 import { polygonBounds, strokeOutline } from "../stroke/outline";
+import { resolveDynamicFactor } from "../stroke/dynamics";
 import { StrokeBuilder, type WorldSample } from "../stroke/builder";
 import type { InputSample } from "../input/pointer";
 import type { Polygon, StrokePoint } from "../stroke/types";
@@ -707,7 +708,7 @@ export class BrushTool implements Tool {
       // El relleno ignora el ancho: importa la trayectoria cerrada.
       if (points.length < 3) return null;
       const poly: Polygon = points.map((p) => ({ x: p.x, y: p.y }));
-      return this.pack(ctx, [poly]);
+      return this.pack(ctx, [poly], points);
     }
 
     // El borrador de pincel (o cualquier modo invertido con Alt) usa contorno
@@ -716,10 +717,10 @@ export class BrushTool implements Tool {
     const splat = st.mode === "erase" || this.invert ? false : st.splat;
     const poly = strokeOutline(points, { splat, caps: true, arcQuality: _preview ? 2 : 4 });
     if (poly.length < 3) return null;
-    return this.pack(ctx, [poly]);
+    return this.pack(ctx, [poly], points);
   }
 
-  private pack(ctx: ToolContext, polys: Polygon[]): WetStroke {
+  private pack(ctx: ToolContext, polys: Polygon[], points?: readonly StrokePoint[]): WetStroke {
     let gy0 = Infinity;
     let gy1 = -Infinity;
     for (const p of polys) {
@@ -728,12 +729,29 @@ export class BrushTool implements Tool {
       if (b.y + b.h > gy1) gy1 = b.y + b.h;
     }
     const erasing = ctx.brush.mode === "erase" || this.invert;
+    let opacity = erasing ? (ctx.brush.eraseFade ? ctx.brush.opacity : 1) : ctx.brush.opacity;
+    if (!erasing && ctx.brush.dynamicOpacity && points && points.length > 0) {
+      let sum = 0;
+      let peak = 0;
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        const f = resolveDynamicFactor(ctx.brush, pt.p, pt.v, 0);
+        sum += f;
+        if (f > peak) peak = f;
+      }
+      const mean = sum / points.length;
+      // Combina pico y media con curva suave para que los extremos suaves de
+      // entrada/salida no aplasten la opacidad: presión normal llega limpio a 1.0.
+      const combined = mean * 0.3 + peak * 0.7;
+      const factor = Math.min(1, Math.pow(Math.max(0, combined), 0.7));
+      opacity = Math.max(0.05, Math.min(1, opacity * factor));
+    }
     return {
       polys,
       transforms: symmetryTransforms(ctx.doc.symmetry),
       // El borrado no aporta color: el renderer usa alpha (destination-out).
       color: erasing ? "#000000" : this.eraser ? ctx.doc.meta.background : ctx.color,
-      opacity: erasing ? (ctx.brush.eraseFade ? ctx.brush.opacity : 1) : ctx.brush.opacity,
+      opacity,
       smooth: erasing ? true : !ctx.brush.splat,
       gradient: erasing ? false : ctx.brush.gradient,
       erase: erasing,

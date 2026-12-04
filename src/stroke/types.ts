@@ -75,6 +75,12 @@ export interface BrushSettings {
   /** Fraccion minima del diametro (0..1) que puede alcanzar la dinamica. */
   minRatio: number;
   opacity: number;
+  /** Si la dinámica activa (presión/velocidad/inclinación) afecta al tamaño. */
+  dynamicSize: boolean;
+  /** Si la dinámica activa (presión/velocidad/inclinación) afecta a la opacidad. */
+  dynamicOpacity: boolean;
+  /** Si la dinámica activa (presión/velocidad/inclinación) afecta al flujo ráster. */
+  dynamicFlow: boolean;
   /** Modo de suavizado al estilo Lazy Nezumi. */
   smoothMode: SmoothMode;
   /** 0..1 Cantidad de suavizado (significado depende de smoothMode). */
@@ -176,6 +182,9 @@ export const DEFAULT_BRUSH: BrushSettings = {
   size: 10,
   minRatio: 0.12,
   opacity: 1,
+  dynamicSize: true,
+  dynamicOpacity: false,
+  dynamicFlow: false,
   smoothMode: "pulled-string",
   smoothAmount: 0.35,
   smoothCatchUp: false,

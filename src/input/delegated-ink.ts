@@ -24,8 +24,8 @@ interface NavigatorInkLike {
 
 export class DelegatedInkController {
   readonly supported: boolean;
-  /** Apagado por defecto para no frenar `pointermove` con volcados síncronos; activable en diagnóstico. */
-  enabled = false;
+  /** Activo por defecto en Chrome/Edge (DirectComposition); alternable en diagnóstico. */
+  enabled = true;
   private presenter: InkPresenterLike | null = null;
   private initFailed = false;
   private activeUpdates = 0;

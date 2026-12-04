@@ -1,5 +1,5 @@
 import { Emitter } from "../core/emitter";
-import { clamp, clamp01 } from "../core/math";
+import { clamp, clamp01, shapeCurve } from "../core/math";
 import { DEFAULT_PALETTES, hexToRgb, rgbToHex, type Palette } from "../core/color";
 import { globalRng, Rng, uid } from "../core/rng";
 import type { Vec2 } from "../core/vec2";
@@ -32,6 +32,7 @@ import {
 } from "./stroke-diagnostics";
 import { History } from "./history";
 import { DEFAULT_BRUSH, type BrushSettings } from "../stroke/types";
+import { resolveDynamicFactor } from "../stroke/dynamics";
 import { symmetryTransforms, SYMMETRY_LABELS, type SymmetryState } from "../symmetry/symmetry";
 import { rotationAround, reflectionAbout, multiply, invert, apply as applyMat, applyDir as applyDirMat, type Mat2d } from "../core/mat2d";
 import { polygonBounds } from "../stroke/outline";
@@ -1312,8 +1313,12 @@ export class Editor {
       roundnessJitter: this.brush.rasterRoundnessJitter,
       flowJitter: this.brush.rasterFlowJitter,
       opacityJitter: this.brush.rasterOpacityJitter,
-      pressureOpacity: this.brush.rasterPressureOpacity,
-      pressureFlow: this.brush.rasterPressureFlow,
+      pressureOpacity: this.brush.dynamicOpacity
+        ? Math.max(this.brush.rasterPressureOpacity, 1)
+        : this.brush.rasterPressureOpacity,
+      pressureFlow: this.brush.dynamicFlow
+        ? Math.max(this.brush.rasterPressureFlow, 1)
+        : this.brush.rasterPressureFlow,
       scatter: this.brush.rasterScatter,
       scatterCount: Math.max(1, Math.round(this.brush.rasterScatterCount)),
       seed: (Math.random() * 0xffffffff) >>> 0,
@@ -1340,7 +1345,11 @@ export class Editor {
     const sy = live.canvas.height / rect.h;
     const s = (sx + sy) / 2;
     for (const p of points) {
-      live.stroke.add({ x: (p.x - rect.x) * sx, y: (p.y - rect.y) * sy, r: Math.max(0.5, p.r * s), p: p.p });
+      const dynP =
+        this.brush.dynamicOpacity || this.brush.dynamicFlow
+          ? resolveDynamicFactor(this.brush, p.p, p.v, 0)
+          : p.p;
+      live.stroke.add({ x: (p.x - rect.x) * sx, y: (p.y - rect.y) * sy, r: Math.max(0.5, p.r * s), p: dynP });
       if (this.customPredictionEnabled && !live.erase) {
         this.predictor.push(p.x, p.y, p.r, p.t);
       }
@@ -2471,6 +2480,12 @@ export class Editor {
     this.overlayLayer.invalidate();
   }
 
+  setTiltTestEnabled(on: boolean): void {
+    this.strokeDiag.tiltTestEnabled = on;
+    if (!on) this.strokeDiag.clearTiltTest();
+    this.overlayLayer.invalidate();
+  }
+
   private syncGpuTimerStatus(): void {
     if (this.aquaBrushActive) {
       this.strokeDiag.setGpuStatus(
@@ -2635,6 +2650,11 @@ export class Editor {
       visibleLayerCount,
       activeLayerKind: activeLayer ? `${activeLayer.kind} (${activeLayer.name})` : "ninguna",
       brushPipeline,
+      penTelemetry: {
+        ...this.pointer.rawTelemetry,
+        shapedPressure: shapeCurve(clamp01(this.pointer.rawTelemetry.rawPressure), this.brush.pressureCurve),
+        rateHz: this.pen?.rate ?? 0,
+      },
     };
   }
 
@@ -2992,9 +3012,9 @@ export class Editor {
     if (!this.delegatedInk.available || !this.delegatedInk.enabled) return;
     if (this.toolId !== "brush") return;
     if (this.brush.mode === "erase" || this.brush.invertErase) return;
-    // Asegura que la tinta hasta `ev` ya esté volcada en `inkLayer` antes de
-    // entregar el punto de partida al compositor del SO (evita huecos/titileo).
-    this.flushInkForDelegatedTrail();
+    // `rAF` se ejecuta justo después de `pointermove` antes de entregar el frame
+    // al compositor: no llamamos `compositor.composite()` aquí para evitar doble
+    // render y parpadeos por `clearRect` fuera de sincronía con rAF.
     const bt = this.tools.brush as BrushTool;
     const tipR = bt.getCurrentTipRadiusWorld();
     const p = s.pressure >= 0 ? Math.max(this.brush.minRatio, s.pressure) : 0.7;
@@ -3007,31 +3027,28 @@ export class Editor {
     this.delegatedInk.update(ev, colorCss, diamCss);
   }
 
-  /** Vuelca de inmediato el trazo vivo en `inkLayer` para que coincida con `ev`. */
-  private flushInkForDelegatedTrail(): void {
-    if (this.toolId === "brush") {
-      (this.tools.brush as BrushTool).flushWet(this.ctx());
-    }
-    if (this.rasterLive?.stroke.hasPendingDirty) {
-      this.composeRasterLive();
-      this.inkLayer.invalidate();
-    }
-    if (this.inkLayer.dirty) {
-      this.compositor.composite(this.inkLayer, this.doc, this.camera, {
-        wet: this.wet,
-        activeLayerId: this.doc.activeLayerId,
-        maskMode: this.maskMode,
-        soloId: this.soloLayerId,
-        wetAsOverlay: this.wetIsOverlay,
-        aquaCanvas: (id) => this.aquaCanvasFor(id),
-        rasterCanvas: (id) => this.rasterCanvasFor(id, true),
-      });
-      this.inkLayer.dirty = false;
-    }
+  private recordTiltFromSample(eventType: string, s: InputSample, drawing: boolean): void {
+    if (!this.strokeDiag.tiltTestEnabled) return;
+    const rt = this.pointer.rawTelemetry;
+    this.strokeDiag.recordTiltSample(
+      eventType,
+      s.kind,
+      rt.buttons,
+      s.x,
+      s.y,
+      s.pressure >= 0 ? s.pressure : rt.rawPressure,
+      rt.tiltX,
+      rt.tiltY,
+      rt.twistDeg,
+      rt.width,
+      rt.height,
+      drawing,
+    );
   }
 
   private onStart(s: InputSample, _ev?: PointerEvent): void {
     this.syncInputTransport();
+    this.recordTiltFromSample("pointerdown", s, true);
     const t0 = this.strokeDiag.enabled
       ? this.strokeDiag.onStrokeStart(s, this.camera.width, this.camera.height)
       : 0;
@@ -3045,6 +3062,11 @@ export class Editor {
   }
 
   private onMove(samples: InputSample[], predicted: InputSample[], _ev?: PointerEvent): void {
+    if (this.strokeDiag.tiltTestEnabled) {
+      for (let i = 0; i < samples.length; i++) {
+        this.recordTiltFromSample("pointermove", samples[i], true);
+      }
+    }
     const t0 = this.strokeDiag.enabled
       ? this.strokeDiag.onStrokeMoveStart(samples, predicted)
       : 0;
@@ -3059,6 +3081,7 @@ export class Editor {
   }
 
   private onEnd(s: InputSample): void {
+    this.recordTiltFromSample("pointerup", s, false);
     const t0 = this.strokeDiag.enabled ? performance.now() : 0;
     this.activeTool.onUp(this.ctx(), s);
     this.overlayLayer.invalidate();
@@ -3078,6 +3101,7 @@ export class Editor {
 
   private onHover(s: InputSample | null): void {
     if (s) {
+      this.recordTiltFromSample("pointermove", s, false);
       this.trackPen(s);
       this.cursor = { x: s.x, y: s.y };
     } else {
@@ -3088,7 +3112,7 @@ export class Editor {
     if (tool.onHover) tool.onHover(this.ctx(), s);
     // Si el aro del pincel ya corre como cursor hardware del SO, no hace falta
     // repintar `overlayLayer` en cada movimiento de hover sin trazado.
-    if (!this.hardwareCursorActive || this.previewShape || this.toolId !== "brush") {
+    if (this.strokeDiag.tiltTestEnabled || !this.hardwareCursorActive || this.previewShape || this.toolId !== "brush") {
       this.overlayLayer.invalidate();
     }
   }
@@ -3656,6 +3680,7 @@ export class Editor {
       selectOp: this.selectOp,
       isSelectTool: this.toolId === "select",
       diagRefDot: this.strokeDiag.currentRefDot,
+      diagTilt: this.strokeDiag.tiltOverlay,
     };
   }
 

@@ -78,6 +78,20 @@ export interface AbSettingsSnapshot {
   delegatedInk: boolean;
 }
 
+export interface PenDiagTelemetry {
+  pointerType: string;
+  eventType: string;
+  rawPressure: number;
+  shapedPressure: number;
+  tiltX: number;
+  tiltY: number;
+  twistDeg: number;
+  width: number;
+  height: number;
+  buttons: number;
+  rateHz: number;
+}
+
 export interface StrokeEngineContext {
   inkEngine: string;
   delegatedInkStatus: string;
@@ -94,6 +108,7 @@ export interface StrokeEngineContext {
   visibleLayerCount: number;
   activeLayerKind: string;
   brushPipeline: string;
+  penTelemetry: PenDiagTelemetry;
 }
 
 export interface StrokeDiagSummary {
@@ -291,11 +306,33 @@ interface PendingSampleMark {
  * Recolector central de métricas del recorrido del trazo, punto de referencia,
  * grabador de trazos y registro de tareas concurrentes.
  */
+export interface TiltDot {
+  x: number;
+  y: number;
+  r: number;
+}
+
+export interface TiltOverlayState {
+  dots: readonly TiltDot[];
+  pen: {
+    x: number;
+    y: number;
+    pressure: number;
+    tiltX: number;
+    tiltY: number;
+    twistDeg: number;
+    width: number;
+    height: number;
+  } | null;
+}
+
 export class StrokeDiagnostics {
   /** Interruptor maestro: en `false` evita todo trabajo de instrumentación. */
   enabled = false;
   /** Muestra el punto de referencia crudo dentro del lienzo. */
   showRefDot = true;
+  /** Modo visual tipo `tilt.html` (puntos crudos aguamarina + brújula de inclinación + log). */
+  tiltTestEnabled = false;
   /** Indica si estamos grabando explícitamente el próximo trazo. */
   recordingArmed = false;
   /** Indica si hay una reproducción A/B en curso. */
@@ -340,6 +377,51 @@ export class StrokeDiagnostics {
   snapshotA: AbRunSnapshot | null = null;
   snapshotB: AbRunSnapshot | null = null;
   originalSettings: AbSettingsSnapshot | null = null;
+
+  // Test visual de lápiz / tilt (estilo x.aggie.io/tilt.html)
+  private tiltDots: TiltDot[] = [];
+  private tiltLog: string[] = [];
+  private tiltPen: TiltOverlayState["pen"] = null;
+
+  get tiltOverlay(): TiltOverlayState | null {
+    if (!this.tiltTestEnabled) return null;
+    return { dots: this.tiltDots, pen: this.tiltPen };
+  }
+
+  get tiltLogLines(): readonly string[] {
+    return this.tiltLog;
+  }
+
+  clearTiltTest(): void {
+    this.tiltDots.length = 0;
+    this.tiltLog.length = 0;
+  }
+
+  recordTiltSample(
+    eventType: string,
+    pointerType: string,
+    button: number,
+    x: number,
+    y: number,
+    pressure: number,
+    tiltX: number,
+    tiltY: number,
+    twistDeg: number,
+    width: number,
+    height: number,
+    drawing: boolean,
+  ): void {
+    if (!this.tiltTestEnabled) return;
+    this.tiltPen = { x, y, pressure, tiltX, tiltY, twistDeg, width, height };
+    if (drawing) {
+      const p = pressure > 0 ? pressure : 0.35;
+      this.tiltDots.push({ x, y, r: Math.max(0.8, 10 * p) });
+      if (this.tiltDots.length > 4000) this.tiltDots.splice(0, 500);
+    }
+    const line = `${eventType} (${pointerType}, button: ${button}, x: ${Math.round(x)}, y: ${Math.round(y)}, tx: ${tiltX}, ty: ${tiltY}, p: ${pressure.toFixed(3)})`;
+    this.tiltLog.unshift(line);
+    if (this.tiltLog.length > 80) this.tiltLog.length = 80;
+  }
 
   setEnabled(on: boolean): void {
     this.enabled = on;

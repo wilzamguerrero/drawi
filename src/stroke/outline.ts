@@ -70,6 +70,23 @@ function catmull(
 }
 
 
+/** Inserta puntos de arco con barrido explícito `sweep` (sin envolver ±π por redondeo). */
+const sweepArc = (
+  out: Polygon,
+  cx: number,
+  cy: number,
+  r: number,
+  a0: number,
+  sweep: number,
+  quality: number,
+): void => {
+  const steps = Math.max(1, Math.ceil((Math.abs(sweep) / (Math.PI / 2)) * quality));
+  for (let i = 1; i < steps; i++) {
+    const a = a0 + (sweep * i) / steps;
+    out.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+  }
+};
+
 const arcPoints = (
   out: Polygon,
   cx: number,
@@ -82,11 +99,7 @@ const arcPoints = (
   let sweep = a1 - a0;
   while (sweep > Math.PI) sweep -= TAU;
   while (sweep < -Math.PI) sweep += TAU;
-  const steps = Math.max(1, Math.ceil((Math.abs(sweep) / (Math.PI / 2)) * quality));
-  for (let i = 1; i < steps; i++) {
-    const a = a0 + (sweep * i) / steps;
-    out.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
-  }
+  sweepArc(out, cx, cy, r, a0, sweep, quality);
 };
 
 const circlePolygon = (p: StrokePoint, quality: number): Polygon => {
@@ -188,7 +201,10 @@ export function strokeOutline(points: readonly StrokePoint[], options?: Partial<
     const aIn = Math.atan2(dIn.x, -dIn.y); // angulo de la normal izquierda
     const aOut = Math.atan2(dOut.x, -dOut.y);
     const turn = dIn.x * dOut.y - dIn.y * dOut.x;
-    const straight = Math.abs(turn) < 0.08 && i > 0 && i < n - 1;
+    const dot = dIn.x * dOut.x + dIn.y * dOut.y;
+    // Solo es tramo recto si va hacia adelante (dot > 0.95); en giros de ~180°
+    // sin(θ) también es ~0 pero dot ≈ -1 y sí necesita arco completo de unión.
+    const straight = dot > 0.95 && Math.abs(turn) < 0.08 && i > 0 && i < n - 1;
 
     if (straight) {
       // Tramo casi recto: un solo vértice por lado (reduce ~50% de vértices en trazos largos).
@@ -197,7 +213,7 @@ export function strokeOutline(points: readonly StrokePoint[], options?: Partial<
       right.push({ x: p.x + Math.cos(bOut) * p.r, y: p.y + Math.sin(bOut) * p.r });
     } else {
       left.push({ x: p.x + Math.cos(aIn) * p.r, y: p.y + Math.sin(aIn) * p.r });
-      if (!opts.splat && turn < -0.08 && i > 0 && i < n - 1) {
+      if (!opts.splat && (turn < -0.08 || dot <= 0) && i > 0 && i < n - 1) {
         arcPoints(left, p.x, p.y, p.r, aIn, aOut, q);
       }
       left.push({ x: p.x + Math.cos(aOut) * p.r, y: p.y + Math.sin(aOut) * p.r });
@@ -205,7 +221,7 @@ export function strokeOutline(points: readonly StrokePoint[], options?: Partial<
       const bIn = aIn + Math.PI;
       const bOut = aOut + Math.PI;
       right.push({ x: p.x + Math.cos(bIn) * p.r, y: p.y + Math.sin(bIn) * p.r });
-      if (!opts.splat && turn > 0.08 && i > 0 && i < n - 1) {
+      if (!opts.splat && (turn > 0.08 || dot <= 0) && i > 0 && i < n - 1) {
         arcPoints(right, p.x, p.y, p.r, bIn, bOut, q);
       }
       right.push({ x: p.x + Math.cos(bOut) * p.r, y: p.y + Math.sin(bOut) * p.r });
@@ -216,7 +232,8 @@ export function strokeOutline(points: readonly StrokePoint[], options?: Partial<
   const end = pts[n - 1];
   const dEnd = dirs[n - 2];
   const aEnd = Math.atan2(dEnd.x, -dEnd.y);
-  if (opts.caps && !opts.splat) arcPoints(poly, end.x, end.y, end.r, aEnd, aEnd - Math.PI, q);
+  // Barrido explícito `-Math.PI`: nunca se invierte hacia dentro por error de punto flotante.
+  if (opts.caps && !opts.splat) sweepArc(poly, end.x, end.y, end.r, aEnd, -Math.PI, q);
 
   for (let i = right.length - 1; i >= 0; i--) poly.push(right[i]);
 
@@ -224,7 +241,7 @@ export function strokeOutline(points: readonly StrokePoint[], options?: Partial<
   const dStart = dirs[0];
   const aStart = Math.atan2(dStart.x, -dStart.y);
   if (opts.caps && !opts.splat) {
-    arcPoints(poly, start.x, start.y, start.r, aStart + Math.PI, aStart, q);
+    sweepArc(poly, start.x, start.y, start.r, aStart + Math.PI, -Math.PI, q);
   }
   return poly;
 }
