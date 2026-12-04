@@ -8,6 +8,7 @@ interface PeerMeta {
   id: string;
   name: string;
   color: string;
+  icon: string;
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -86,11 +87,12 @@ export class DrawingRoom extends DurableObject<Env> {
     const id = sanitizeText(url.searchParams.get("id"), crypto.randomUUID().slice(0, 8), 24);
     const name = sanitizeText(url.searchParams.get("name"), "Artista", 28);
     const color = sanitizeText(url.searchParams.get("color"), "#60a5fa", 16);
+    const icon = sanitizeText(url.searchParams.get("icon"), "arrow", 12);
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
 
-    const meta: PeerMeta = { id, name, color };
+    const meta: PeerMeta = { id, name, color, icon };
 
     // Acepta el WebSocket en modo Hibernation y adjunta metadatos ligeros del peer
     // (sobreviven a la hibernación sin usar SQLite ni RAM persistente).
@@ -98,13 +100,13 @@ export class DrawingRoom extends DurableObject<Env> {
     server.serializeAttachment(meta);
 
     // Recoge los peers ya conectados en esta sala
-    const existingPeers: Array<[string, string, string]> = [];
+    const existingPeers: Array<[string, string, string, string]> = [];
     let snapshotHost: WebSocket | null = null;
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === server) continue;
       const peer = this.metaOf(ws);
       if (!peer) continue;
-      existingPeers.push([peer.id, peer.name, peer.color]);
+      existingPeers.push([peer.id, peer.name, peer.color, peer.icon]);
       if (!snapshotHost) snapshotHost = ws;
     }
 
@@ -112,7 +114,7 @@ export class DrawingRoom extends DurableObject<Env> {
     this.safeSend(server, JSON.stringify(["w", id, existingPeers]));
 
     // 2. Avisa a los demás de la llegada del nuevo participante
-    this.broadcast(JSON.stringify(["j", id, name, color]), server);
+    this.broadcast(JSON.stringify(["j", id, name, color, icon]), server);
 
     // 3. Sincronización P2P vía Relay: pide el snapshot actual a un cliente ya conectado
     if (snapshotHost) {
@@ -182,12 +184,13 @@ export class DrawingRoom extends DurableObject<Env> {
         break;
       }
       case "u": {
-        // Actualización de perfil (nombre / color del cursor)
+        // Actualización de perfil (nombre / color / icono del cursor)
         const nextName = sanitizeText(typeof parsed[1] === "string" ? parsed[1] : null, sender.name, 28);
         const nextColor = sanitizeText(typeof parsed[2] === "string" ? parsed[2] : null, sender.color, 16);
-        const updated: PeerMeta = { id: sender.id, name: nextName, color: nextColor };
+        const nextIcon = sanitizeText(typeof parsed[3] === "string" ? parsed[3] : null, sender.icon, 12);
+        const updated: PeerMeta = { id: sender.id, name: nextName, color: nextColor, icon: nextIcon };
         ws.serializeAttachment(updated);
-        this.broadcast(JSON.stringify(["u", sender.id, nextName, nextColor]), ws);
+        this.broadcast(JSON.stringify(["u", sender.id, nextName, nextColor, nextIcon]), ws);
         break;
       }
       case "pr": {
@@ -249,6 +252,7 @@ export class DrawingRoom extends DurableObject<Env> {
           id: raw.id,
           name: typeof raw.name === "string" ? raw.name : "Artista",
           color: typeof raw.color === "string" ? raw.color : "#60a5fa",
+          icon: typeof raw.icon === "string" ? raw.icon : "arrow",
         };
       }
     } catch {

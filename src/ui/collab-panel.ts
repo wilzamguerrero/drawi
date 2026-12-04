@@ -12,10 +12,12 @@ import type { Editor } from "../app/editor";
 import { applyProject, parseProject, serializeProject } from "../io/project";
 import {
   CollaborationClient,
+  CURSOR_ICONS,
   getSavedServerUrl,
   randomRoomCode,
   type CollabPeer,
   type CollabStatus,
+  type CursorIconId,
   type LayerPermissionRequest,
 } from "../collab/client";
 import { CollabOverlay } from "../collab/overlay";
@@ -25,7 +27,25 @@ import { icon } from "./icons";
 import { MateriaEdge } from "./fx/materia-edge";
 import { MateriaFx, prefersReducedMotion } from "./fx/materia";
 
-const SWATCH_COLORS = ["#60a5fa", "#f472b6", "#34d399", "#fbbf24", "#a78bfa", "#fb7185"];
+const SWATCH_COLORS = [
+  "#60a5fa",
+  "#22d3ee",
+  "#34d399",
+  "#a3e635",
+  "#fbbf24",
+  "#fb923c",
+  "#f87171",
+  "#f472b6",
+  "#a78bfa",
+];
+
+const CURSOR_ICON_META: Record<CursorIconId, { glyph: string; title: string }> = {
+  arrow: { glyph: "select", title: "Flecha" },
+  pen: { glyph: "brush", title: "Pincel / lápiz" },
+  dot: { glyph: "circle", title: "Punto" },
+  cross: { glyph: "plus", title: "Mira" },
+  spark: { glyph: "spark", title: "Destello" },
+};
 
 export class CollabPanel {
   /** Botón compacto para montar en la barra superior. */
@@ -197,12 +217,13 @@ export class CollabPanel {
     this.renderPanel();
   }
 
-  /** Conecta desde el splash de invitación (o externamente) aplicando nombre, color y tema. */
-  joinWithProfile(roomId: string, name?: string, color?: string): void {
-    if (name || color) {
+  /** Conecta desde el splash de invitación (o externamente) aplicando nombre, color, icono y tema. */
+  joinWithProfile(roomId: string, name?: string, color?: string, cursorIcon?: CursorIconId): void {
+    if (name || color || cursorIcon) {
       this.client.updateProfile({
         ...(name ? { name } : {}),
         ...(color ? { color } : {}),
+        ...(cursorIcon ? { cursorIcon } : {}),
       });
     }
     this.applyThemeAccent(this.client.currentProfile.color);
@@ -358,6 +379,7 @@ export class CollabPanel {
     const project = parseProject(json);
     if (!project) return;
     this.applyingRemote = true;
+    let createdOwnLayer = false;
     try {
       // Preservamos la capa activa local para no interrumpir al artista mientras dibuja
       const prevActiveId = this.editor.doc.activeLayerId;
@@ -376,7 +398,7 @@ export class CollabPanel {
         mine.ownerColor = this.client.currentProfile.color;
         mine.locked = false;
         this.editor.doc.setActiveLayer(mine.id);
-        this.scheduleCommit(60);
+        createdOwnLayer = true;
       } else if (prevActiveId && this.editor.doc.layerById(prevActiveId)) {
         this.editor.doc.setActiveLayer(prevActiveId);
       }
@@ -399,6 +421,10 @@ export class CollabPanel {
     } finally {
       window.setTimeout(() => {
         this.applyingRemote = false;
+        // Ahora que `applyingRemote` es false, difundimos la nueva capa propia al host y demás peers
+        if (createdOwnLayer && this.client.isActive) {
+          this.scheduleCommit(20);
+        }
       }, 30);
     }
   }
@@ -689,10 +715,27 @@ export class CollabPanel {
       swatches.appendChild(sw);
     }
 
+    const cursorRow = el("div", { class: "collab-cursor-row" });
+    for (const cid of CURSOR_ICONS) {
+      const meta = CURSOR_ICON_META[cid];
+      const b = el("button", {
+        class: `collab-cursor-btn${prof.cursorIcon === cid ? " is-active" : ""}`,
+        type: "button",
+        title: `Cursor: ${meta.title}`,
+        html: icon(meta.glyph),
+      });
+      b.addEventListener("click", () => {
+        this.client.updateProfile({ cursorIcon: cid });
+        this.renderPanel(detail);
+      });
+      cursorRow.appendChild(b);
+    }
+
     this.panelContentEl.appendChild(
       el("div", { class: "collab-sec" }, [
         el("div", { class: "collab-profile-row" }, [nameInp, pickerWrap]),
         swatches,
+        cursorRow,
       ]),
     );
 

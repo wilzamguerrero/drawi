@@ -4,12 +4,13 @@
  */
 
 import type { Camera } from "../render/camera";
-import type { CollabPeer, RemoteStrokeBatch } from "./client";
+import type { CollabPeer, CursorIconId, RemoteStrokeBatch } from "./client";
 
 interface SmoothCursor {
   id: string;
   name: string;
   color: string;
+  cursorIcon: CursorIconId;
   x: number;
   y: number;
   targetX: number;
@@ -71,6 +72,7 @@ export class CollabOverlay {
       if (cur) {
         cur.name = p.name;
         cur.color = p.color;
+        cur.cursorIcon = p.cursorIcon;
       }
     }
   }
@@ -82,6 +84,7 @@ export class CollabOverlay {
         id: peer.id,
         name: peer.name,
         color: peer.color,
+        cursorIcon: peer.cursorIcon,
         x: peer.x,
         y: peer.y,
         targetX: peer.x,
@@ -92,6 +95,7 @@ export class CollabOverlay {
     } else {
       cur.name = peer.name;
       cur.color = peer.color;
+      cur.cursorIcon = peer.cursorIcon;
       cur.targetX = peer.x;
       cur.targetY = peer.y;
       cur.drawing = peer.drawing;
@@ -204,18 +208,63 @@ export class CollabOverlay {
         ctx.stroke();
       }
 
-      // Flecha del cursor
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(0, 14);
-      ctx.lineTo(4.2, 10.6);
-      ctx.lineTo(10.2, 10.2);
-      ctx.closePath();
+      // Icono de cursor personalizado según elección del participante
       ctx.fillStyle = cur.color;
-      ctx.fill();
       ctx.strokeStyle = "#0e1015";
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
+      ctx.lineWidth = 1.3;
+      if (cur.cursorIcon === "pen") {
+        // Pluma / lápiz diagonal apuntando al (0,0)
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(3, 9);
+        ctx.lineTo(13, 19);
+        ctx.lineTo(17, 15);
+        ctx.lineTo(7, 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (cur.cursorIcon === "dot") {
+        // Anillo limpio de pincel
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (cur.cursorIcon === "cross") {
+        // Mira de precisión
+        ctx.strokeStyle = "#0e1015";
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(-7, 0); ctx.lineTo(7, 0);
+        ctx.moveTo(0, -7); ctx.lineTo(0, 7);
+        ctx.stroke();
+        ctx.strokeStyle = cur.color;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(-6, 0); ctx.lineTo(6, 0);
+        ctx.moveTo(0, -6); ctx.lineTo(0, 6);
+        ctx.stroke();
+      } else if (cur.cursorIcon === "spark") {
+        // Estrella / destello 4 puntas
+        ctx.beginPath();
+        ctx.moveTo(0, -8);
+        ctx.quadraticCurveTo(0, 0, 8, 0);
+        ctx.quadraticCurveTo(0, 0, 0, 8);
+        ctx.quadraticCurveTo(0, 0, -8, 0);
+        ctx.quadraticCurveTo(0, 0, 0, -8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        // Flecha clásica
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, 14);
+        ctx.lineTo(4.2, 10.6);
+        ctx.lineTo(10.2, 10.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
 
       // Etiqueta con el nombre del participante
       ctx.font = '600 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';

@@ -11,10 +11,15 @@
  * - Sincronización P2P de snapshots vía relay para participantes recién llegados.
  */
 
+export type CursorIconId = "arrow" | "pen" | "dot" | "cross" | "spark";
+
+export const CURSOR_ICONS: readonly CursorIconId[] = ["arrow", "pen", "dot", "cross", "spark"];
+
 export interface CollabPeer {
   id: string;
   name: string;
   color: string;
+  cursorIcon: CursorIconId;
   x: number;
   y: number;
   drawing: boolean;
@@ -82,6 +87,7 @@ export interface CollabProfile {
   id: string;
   name: string;
   color: string;
+  cursorIcon: CursorIconId;
 }
 
 export function loadCollabProfile(): CollabProfile {
@@ -89,13 +95,23 @@ export function loadCollabProfile(): CollabProfile {
     const raw = localStorage.getItem(PROFILE_KEY);
     if (raw) {
       const p = JSON.parse(raw) as Partial<CollabProfile>;
-      if (p.id && p.name && p.color) return p as CollabProfile;
+      if (p.id && p.name && p.color) {
+        return {
+          id: p.id,
+          name: p.name,
+          color: p.color,
+          cursorIcon: CURSOR_ICONS.includes(p.cursorIcon as CursorIconId)
+            ? (p.cursorIcon as CursorIconId)
+            : "arrow",
+        };
+      }
     }
   } catch {}
   const profile: CollabProfile = {
     id: Math.random().toString(36).slice(2, 10),
     name: `Artista ${Math.floor(100 + Math.random() * 900)}`,
     color: CURSOR_COLORS[Math.floor(Math.random() * CURSOR_COLORS.length)]!,
+    cursorIcon: "arrow",
   };
   saveCollabProfile(profile);
   return profile;
@@ -182,15 +198,16 @@ export class CollaborationClient {
     return this.status === "connected" || this.status === "local";
   }
 
-  updateProfile(patch: Partial<Pick<CollabProfile, "name" | "color">>): void {
+  updateProfile(patch: Partial<Pick<CollabProfile, "name" | "color" | "cursorIcon">>): void {
     this.profile = {
       ...this.profile,
       name: (patch.name ?? this.profile.name).trim().slice(0, 28) || "Artista",
       color: patch.color ?? this.profile.color,
+      cursorIcon: patch.cursorIcon ?? this.profile.cursorIcon,
     };
     saveCollabProfile(this.profile);
     if (this.isActive) {
-      this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color]));
+      this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.cursorIcon]));
     }
   }
 
@@ -353,6 +370,7 @@ export class CollaborationClient {
       id: this.profile.id,
       name: this.profile.name,
       color: this.profile.color,
+      icon: this.profile.cursorIcon,
     });
     return `${base}?${params.toString()}`;
   }
@@ -425,7 +443,9 @@ export class CollaborationClient {
     };
 
     // Anunciar llegada a otras pestañas abiertas en la misma sala
-    bc.postMessage(JSON.stringify(["j", this.profile.id, this.profile.name, this.profile.color, 1]));
+    bc.postMessage(
+      JSON.stringify(["j", this.profile.id, this.profile.name, this.profile.color, 1, this.profile.cursorIcon]),
+    );
   }
 
   private sendRaw(payload: string): void {
@@ -473,12 +493,15 @@ export class CollaborationClient {
 
     switch (type) {
       case "w": {
-        // Welcome del Worker: ["w", selfId, [[id, name, color], ...]]
-        const list = Array.isArray(msg[2]) ? (msg[2] as Array<[string, string, string]>) : [];
+        // Welcome del Worker: ["w", selfId, [[id, name, color, icon?], ...]]
+        const list = Array.isArray(msg[2]) ? (msg[2] as Array<[string, string, string, string?]>) : [];
         this.peers.clear();
-        for (const [id, name, color] of list) {
+        for (const [id, name, color, iconRaw] of list) {
           if (id === this.profile.id) continue;
-          this.peers.set(id, { id, name, color, x: 0, y: 0, drawing: false, lastSeen: now });
+          const cursorIcon: CursorIconId = CURSOR_ICONS.includes(iconRaw as CursorIconId)
+            ? (iconRaw as CursorIconId)
+            : "arrow";
+          this.peers.set(id, { id, name, color, cursorIcon, x: 0, y: 0, drawing: false, lastSeen: now });
         }
         this.cb.onPeersChange?.(this.peerList);
         break;
@@ -488,13 +511,19 @@ export class CollaborationClient {
         if (!id || id === this.profile.id) return;
         const name = String(msg[2] ?? "Artista");
         const color = String(msg[3] ?? "#60a5fa");
+        const iconRaw = isLocalBc ? msg[5] : msg[4];
+        const cursorIcon: CursorIconId = CURSOR_ICONS.includes(iconRaw as CursorIconId)
+          ? (iconRaw as CursorIconId)
+          : "arrow";
         const isFirst = !this.peers.has(id);
-        this.peers.set(id, { id, name, color, x: 0, y: 0, drawing: false, lastSeen: now });
+        this.peers.set(id, { id, name, color, cursorIcon, x: 0, y: 0, drawing: false, lastSeen: now });
         this.cb.onPeersChange?.(this.peerList);
 
         // En BroadcastChannel local, devolvemos nuestra presencia + snapshot si nos lo pide
         if (isLocalBc && msg[4] === 1 && this.bc) {
-          this.bc.postMessage(JSON.stringify(["j", this.profile.id, this.profile.name, this.profile.color, 0]));
+          this.bc.postMessage(
+            JSON.stringify(["j", this.profile.id, this.profile.name, this.profile.color, 0, this.profile.cursorIcon]),
+          );
           if (isFirst) {
             const snap = this.cb.onRequestSnapshot?.();
             if (snap) {
@@ -518,6 +547,9 @@ export class CollaborationClient {
         if (peer) {
           peer.name = String(msg[2] ?? peer.name);
           peer.color = String(msg[3] ?? peer.color);
+          if (CURSOR_ICONS.includes(msg[4] as CursorIconId)) {
+            peer.cursorIcon = msg[4] as CursorIconId;
+          }
           this.cb.onPeersChange?.(this.peerList);
         }
         break;
@@ -529,6 +561,7 @@ export class CollaborationClient {
           id,
           name: "Artista",
           color: "#60a5fa",
+          cursorIcon: "arrow" as CursorIconId,
           x: 0,
           y: 0,
           drawing: false,
