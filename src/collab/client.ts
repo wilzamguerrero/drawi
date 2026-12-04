@@ -96,7 +96,7 @@ export function processAvatarFile(file: File): Promise<string> {
     const img = new Image();
     img.onload = () => {
       try {
-        const size = 40;
+        const size = 64;
         const c = document.createElement("canvas");
         c.width = size;
         c.height = size;
@@ -109,7 +109,7 @@ export function processAvatarFile(file: File): Promise<string> {
         const sx = (img.width - side) * 0.5;
         const sy = (img.height - side) * 0.5;
         ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-        resolve(c.toDataURL("image/jpeg", 0.72));
+        resolve(c.toDataURL("image/jpeg", 0.78));
       } finally {
         URL.revokeObjectURL(url);
       }
@@ -228,6 +228,21 @@ export class CollaborationClient {
     return this.status === "connected" || this.status === "local";
   }
 
+  /** Difunde el perfil completo (incluyendo avatar) usando el canal relay compatible con cualquier versión del Worker. */
+  private broadcastProfilePacket(): void {
+    if (!this.isActive) return;
+    this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.avatar]));
+    const packet =
+      "__profile__:" +
+      JSON.stringify({
+        id: this.profile.id,
+        name: this.profile.name,
+        color: this.profile.color,
+        avatar: this.profile.avatar,
+      });
+    this.sendRaw(JSON.stringify(["d", packet]));
+  }
+
   updateProfile(patch: Partial<Pick<CollabProfile, "name" | "color" | "avatar">>): void {
     this.profile = {
       ...this.profile,
@@ -236,9 +251,7 @@ export class CollaborationClient {
       avatar: patch.avatar !== undefined ? patch.avatar : this.profile.avatar,
     };
     saveCollabProfile(this.profile);
-    if (this.isActive) {
-      this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.avatar]));
-    }
+    this.broadcastProfilePacket();
   }
 
   connect(roomId: string, serverUrl = getSavedServerUrl()): void {
@@ -364,13 +377,32 @@ export class CollaborationClient {
   /** Solicita permiso al dueño de una capa para poder editar su contenido. */
   requestLayerPermission(ownerId: string, layerId: string, layerName: string): void {
     if (!this.isActive || !ownerId || !layerId) return;
-    this.sendRaw(JSON.stringify(["pr", ownerId, layerId, layerName]));
+    const packet =
+      "__perm_req__:" +
+      JSON.stringify({
+        targetId: ownerId,
+        fromId: this.profile.id,
+        fromName: this.profile.name,
+        fromColor: this.profile.color,
+        layerId,
+        layerName,
+      });
+    this.sendRaw(JSON.stringify(["d", packet]));
   }
 
   /** Concede o rechaza el permiso de edición de una capa propia a otro participante. */
   respondLayerPermission(requesterId: string, layerId: string, granted: boolean): void {
     if (!this.isActive || !requesterId || !layerId) return;
-    this.sendRaw(JSON.stringify(["pg", requesterId, layerId, granted ? 1 : 0]));
+    const packet =
+      "__perm_res__:" +
+      JSON.stringify({
+        targetId: requesterId,
+        ownerId: this.profile.id,
+        ownerName: this.profile.name,
+        layerId,
+        granted,
+      });
+    this.sendRaw(JSON.stringify(["d", packet]));
   }
 
   private flushStrokeBatch(): void {
@@ -419,9 +451,7 @@ export class CollaborationClient {
       if (this.ws !== ws) return;
       this.reconnectAttempt = 0;
       this.setStatus("connected");
-      if (this.profile.avatar) {
-        this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.avatar]));
-      }
+      this.broadcastProfilePacket();
       window.clearInterval(this.pingTimer);
       this.pingTimer = window.setInterval(() => {
         if (this.ws?.readyState === WebSocket.OPEN) {
@@ -547,9 +577,9 @@ export class CollaborationClient {
         this.peers.set(id, { id, name, color, avatar, x: 0, y: 0, drawing: false, lastSeen: now });
         this.cb.onPeersChange?.(this.peerList);
 
-        // Si tenemos avatar, lo anunciamos al recién llegado
-        if (!isLocalBc && this.profile.avatar) {
-          this.sendRaw(JSON.stringify(["u", this.profile.name, this.profile.color, this.profile.avatar]));
+        // Anunciamos nuestro perfil completo (incluyendo avatar) al recién llegado
+        if (!isLocalBc) {
+          this.broadcastProfilePacket();
         }
 
         // En BroadcastChannel local, devolvemos nuestra presencia + snapshot si nos lo pide
@@ -631,9 +661,80 @@ export class CollaborationClient {
       }
       case "d": {
         const id = String(msg[1] ?? "");
-        if (id && id !== this.profile.id && typeof msg[2] === "string") {
-          this.cb.onDocCommit?.(id, msg[2]);
+        if (!id || id === this.profile.id || typeof msg[2] !== "string") return;
+        const payload = msg[2];
+        if (payload.startsWith("__profile__:")) {
+          try {
+            const p = JSON.parse(payload.slice(12)) as {
+              id?: string;
+              name?: string;
+              color?: string;
+              avatar?: string;
+            };
+            const pid = p.id || id;
+            const peer = this.peers.get(pid) ?? {
+              id: pid,
+              name: "Artista",
+              color: "#60a5fa",
+              avatar: "",
+              x: 0,
+              y: 0,
+              drawing: false,
+              lastSeen: now,
+            };
+            if (typeof p.name === "string" && p.name) peer.name = p.name;
+            if (typeof p.color === "string" && p.color) peer.color = p.color;
+            if (typeof p.avatar === "string") {
+              peer.avatar = p.avatar.startsWith("data:image/") ? p.avatar : "";
+            }
+            this.peers.set(pid, peer);
+            this.cb.onPeersChange?.(this.peerList);
+          } catch {}
+          return;
         }
+        if (payload.startsWith("__perm_req__:")) {
+          try {
+            const r = JSON.parse(payload.slice(13)) as {
+              targetId?: string;
+              fromId?: string;
+              fromName?: string;
+              fromColor?: string;
+              layerId?: string;
+              layerName?: string;
+            };
+            if (r.targetId === this.profile.id && r.fromId && r.layerId) {
+              this.cb.onPermissionRequest?.({
+                fromId: r.fromId,
+                fromName: r.fromName || "Artista",
+                fromColor: r.fromColor || "#60a5fa",
+                layerId: r.layerId,
+                layerName: r.layerName || "Capa",
+              });
+            }
+          } catch {}
+          return;
+        }
+        if (payload.startsWith("__perm_res__:")) {
+          try {
+            const r = JSON.parse(payload.slice(13)) as {
+              targetId?: string;
+              ownerId?: string;
+              ownerName?: string;
+              layerId?: string;
+              granted?: boolean;
+            };
+            if (r.targetId === this.profile.id && r.ownerId && r.layerId) {
+              this.cb.onPermissionResponse?.({
+                ownerId: r.ownerId,
+                ownerName: r.ownerName || "Artista",
+                layerId: r.layerId,
+                granted: Boolean(r.granted),
+              });
+            }
+          } catch {}
+          return;
+        }
+        this.cb.onDocCommit?.(id, payload);
         break;
       }
       case "sr": {

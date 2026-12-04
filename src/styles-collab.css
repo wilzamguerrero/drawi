@@ -260,12 +260,19 @@
   border-radius: 7px;
 }
 
+.collab-peer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
 .collab-peer-av {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
   object-fit: cover;
-  border: 1.5px solid var(--accent, #5a9fd4);
+  border: 2px solid var(--accent, #5a9fd4);
   flex: none;
 }
 

@@ -227,33 +227,33 @@ export class CollabOverlay {
       ctx.fillStyle = cur.color;
       ctx.fill();
 
-      // Etiqueta Magma: [Avatar 20x20 opcional] + [Nombre sobre fondo del color del artista]
-      ctx.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+      // Etiqueta Magma: [Avatar 28x28 opcional] + [Nombre sobre fondo del color del artista]
+      ctx.font = '600 12px system-ui, -apple-system, "Segoe UI", sans-serif';
       const labelText = cur.name.length > 18 ? cur.name.slice(0, 17) + "…" : cur.name;
       const tw = ctx.measureText(labelText).width;
-      const ph = 20;
+      const ph = 28;
       const img = cur.avatar ? this.ensureAvatarImage(cur.avatar) : null;
       const avW = img ? ph : 0;
-      const pw = avW + tw + 12;
-      const lx = ringR + 2;
-      const ly = ringR + 2;
+      const pw = avW + tw + 16;
+      const lx = ringR + 3;
+      const ly = ringR + 3;
 
       // Sombra ligera de tarjeta
       ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
-      ctx.shadowBlur = 6;
+      ctx.shadowColor = "rgba(0, 0, 0, 0.32)";
+      ctx.shadowBlur = 8;
       ctx.shadowOffsetY = 2;
       ctx.fillStyle = cur.color;
       ctx.beginPath();
-      ctx.roundRect(lx, ly, pw, ph, 3);
+      ctx.roundRect(lx, ly, pw, ph, 5);
       ctx.fill();
       ctx.restore();
 
-      // Avatar cuadrado pegado al borde izquierdo de la etiqueta (igual que Magma)
+      // Avatar cuadrado grande pegado al borde izquierdo de la etiqueta (igual que Magma)
       if (img) {
         ctx.save();
         ctx.beginPath();
-        ctx.roundRect(lx, ly, ph, ph, [3, 0, 0, 3]);
+        ctx.roundRect(lx, ly, ph, ph, [5, 0, 0, 5]);
         ctx.clip();
         ctx.drawImage(img, lx, ly, ph, ph);
         ctx.restore();
@@ -269,7 +269,7 @@ export class CollabOverlay {
         textColor = lum < 0.52 ? "#ffffff" : "#0b0d12";
       }
       ctx.fillStyle = textColor;
-      ctx.fillText(labelText, lx + avW + 6, ly + 14);
+      ctx.fillText(labelText, lx + avW + 8, ly + 18.5);
 
       ctx.restore();
     }
